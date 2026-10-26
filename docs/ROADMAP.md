@@ -35,6 +35,7 @@ over TCP, pipes, stdio or WebSockets. The plan below reinforces that niche:
 | 1.3.1 | Writes serialized per connection (fixes frame corruption under concurrent sends). `Logger` marked `[Obsolete]`. CI on Node 24 actions. |
 | 1.3.2 | `net10.0` target, ahead of .NET 8/9 end of support on 2026-11-10. CI on Linux **and macOS** for every modern target. |
 | 1.4.0 | Server push (`SendAsync`/`BroadcastAsync`, client ids), request cancellation with a `RequestContext` token, `MaxConcurrentRequests`, late replies dropped, TCP `KeepAlive`, `CurrentUserOnly` pipes, a shared internal transport core, and a fix for the `PipeServer` idle CPU/memory leak. Wire-compatible with 1.3 in both directions, tested against the released 1.3.2 binary. |
+| 1.4.1 | `HRpc.dll` carries the package version instead of 0.0.0.0. |
 
 ## Left over from 1.4.0
 
@@ -43,9 +44,6 @@ over TCP, pipes, stdio or WebSockets. The plan below reinforces that niche:
   named pipes and half-open proxies. Reconsider it together with auto-reconnect.
 - **Drop `net9.0` from the package** (optional). .NET 9 apps fall back to the `net8.0`
   build, so this only trims the package. Deferred so 1.4.0 changes no install surface.
-- **Assembly version.** The package sets `GenerateAssemblyInfo=false`, so `HRpc.dll` reports
-  version 0.0.0.0 in every release so far. Stamp the real version once it is clear no
-  consumer depends on 0.0.0.0 (for example in a binding redirect).
 
 ## 1.5.0: transports and AOT
 

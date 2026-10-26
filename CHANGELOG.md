@@ -4,6 +4,17 @@ All notable changes to HRpc are documented in this file.
 
 ## [Unreleased]
 
+## [1.4.1] - 2026-10-26
+
+### Fixed
+
+- **Assembly version.** The DLL reported version 0.0.0.0 because assembly info generation
+  was turned off in the project. It now carries the package version (`AssemblyVersion`
+  1.4.1.0, `FileVersion` 1.4.1.0, and an `InformationalVersion` with the commit). No code or
+  wire changes.
+  HRpc is not strong-named, so .NET Framework binding ignores the version and existing
+  binding redirects keep working.
+
 ## [1.4.0] - 2026-10-17
 
 Every change is opt-in or invisible on the wire. A 1.4 client works with a 1.3 server and a

@@ -7,6 +7,7 @@ using System.IO.Pipes;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
+using System.Reflection;
 using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
@@ -2311,6 +2312,18 @@ namespace HRpc.Tests
             }
 
             return false;
+        }
+
+        [TestMethod]
+        public void Assembly_CarriesThePackageVersion()
+        {
+            // Up to 1.4.0 the DLL shipped as 0.0.0.0 because assembly info generation was off.
+            var assembly = typeof(TcpServer).Assembly;
+            var version = assembly.GetName().Version!;
+            var informational = assembly.GetCustomAttribute<AssemblyInformationalVersionAttribute>()!.InformationalVersion;
+
+            Assert.AreNotEqual(new Version(0, 0, 0, 0), version);
+            StringAssert.StartsWith(informational, $"{version.Major}.{version.Minor}.{version.Build}");
         }
 
         private static int GetFreePort()

@@ -5,7 +5,7 @@
     <LangVersion>latest</LangVersion>
     <GeneratePackageOnBuild>true</GeneratePackageOnBuild>
     <Nullable>enable</Nullable>
-    <Version>1.4.0</Version>
+    <Version>1.4.1</Version>
     <Authors>Hamed Afzali</Authors>
     <Company>PixelWizards</Company>
     <Description>HRpc - Event-driven messaging framework for .NET (TCP and local Named Pipes)</Description>
@@ -16,23 +16,15 @@
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <!-- Shown on nuget.org's "Release Notes" tab and in Visual Studio's package manager.
          Plain text, not Markdown. Rewrite it for every release (see docs/RELEASING.md). -->
-    <PackageReleaseNotes>1.4.0 - compatible with 1.3 in both directions; all new behavior is opt-in.
-
-New:
-- Server push: Server.SendAsync(clientId, message), BroadcastAsync(message), ConnectedClients.
-- Client ids on server-side events and in the new RequestContext.
-- Request cancellation: a timed-out or cancelled SendAndWaitAsync stops the handler on a 1.4 server (OnRequest overload with RequestContext.CancellationToken).
-- MaxConcurrentRequests (default 1, as before) runs a client's requests in parallel.
-- KeepAlive for TCP and CurrentUserOnly for named pipes.
+    <PackageReleaseNotes>1.4.1 - fixes the assembly version; no code or wire changes.
 
 Fixed:
-- PipeServer busy-looped while idle, and could drop clients during connection bursts on Linux and macOS.
-- Late replies to timed-out requests no longer show up as MessageReceived events.
-- A throwing ClientConnected subscriber no longer stops a TcpServer accepting clients.
+- The DLL reported version 0.0.0.0. It now carries the package version (AssemblyVersion, FileVersion and InformationalVersion).
+
+1.4.0 added server push, client ids, request cancellation, MaxConcurrentRequests, KeepAlive and CurrentUserOnly, all opt-in and compatible with 1.3 in both directions.
 
 Full changelog: https://github.com/hamedafzali/HRpc/blob/main/CHANGELOG.md
 Samples: https://github.com/hamedafzali/HRpc/blob/main/docs/SAMPLES.md</PackageReleaseNotes>
-    <GenerateAssemblyInfo>false</GenerateAssemblyInfo>
     <!-- TODO: no PackageIcon set — no image file available yet. Once one is added
          (e.g. icon.png, 128x128), wire it up with <PackageIcon>icon.png</PackageIcon>
          plus a matching <None Include="icon.png" Pack="true" PackagePath="\" /> item. -->
