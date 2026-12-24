@@ -233,17 +233,34 @@ namespace HRpc.Tests
             await client.ConnectAsync("127.0.0.1", peer.Port);
             await accept;
 
-            // The first request blocks inside the write, the second behind it on the write lock.
             var first = client.SendAndWaitAsync(new EventMessage("First", HugePayload), TimeSpan.FromMilliseconds(500));
-            var second = client.SendAndWaitAsync(new EventMessage("Second", "x"), TimeSpan.FromMilliseconds(500));
             await Assert.ThrowsExceptionAsync<TimeoutException>(() => first.WithTimeout(Wait));
-            await Assert.ThrowsExceptionAsync<TimeoutException>(() => second.WithTimeout(Wait));
 
-            // Once the peer reads again, the started message arrives whole, the one that never
+            // Windows buffers one oversized send whole, so "First" may not be stuck there. Send
+            // until something is, which means the write lock is held.
+            var fillers = new System.Collections.Generic.List<Task>();
+            do
+            {
+                fillers.Add(client.SendAsync(new EventMessage("Filler", HugePayload)));
+                await Task.WhenAny(fillers.Last(), Task.Delay(1000));
+            }
+            while (fillers.Last().IsCompleted && fillers.Count < 5);
+            Assert.IsFalse(fillers.Last().IsCompleted, "Expected a send to block.");
+
+            var queued = client.SendAndWaitAsync(new EventMessage("Queued", "x"), TimeSpan.FromMilliseconds(500));
+            await Assert.ThrowsExceptionAsync<TimeoutException>(() => queued.WithTimeout(Wait));
+
+            // Once the peer reads again, every started message arrives whole, the one that never
             // started is not sent, and the connection is still usable.
             var after = client.SendAsync(new EventMessage("After", "x"));
             Assert.AreEqual("First", MessageEnvelope.Deserialize(await peer.ReadLineAsync()).EventName);
+            foreach (var _ in fillers)
+            {
+                Assert.AreEqual("Filler", MessageEnvelope.Deserialize(await peer.ReadLineAsync()).EventName);
+            }
+
             Assert.AreEqual("After", MessageEnvelope.Deserialize(await peer.ReadLineAsync()).EventName);
+            await Task.WhenAll(fillers);
             await after;
             await client.CloseAsync();
         }
