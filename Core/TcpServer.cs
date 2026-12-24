@@ -21,6 +21,14 @@ namespace HRpc.Core
         private volatile bool _running;
         private Task? _acceptLoopTask;
 
+        // A field so tests can make an accept fail the way the OS does.
+        private Func<TcpListener, CancellationToken, Task<TcpClient>> _accept = (listener, serverToken) =>
+#if NETFRAMEWORK
+            listener.AcceptTcpClientAsync();
+#else
+            listener.AcceptTcpClientAsync(serverToken).AsTask();
+#endif
+
         // Request handlers, connected clients and push. See ServerCore.
         private readonly ServerCore _core;
         private int _maxConcurrentRequests = 1;
@@ -191,23 +199,52 @@ namespace HRpc.Core
                 try { listener.Stop(); } catch (ObjectDisposedException) { }
             });
 
+            var backoff = new AcceptBackoff();
+
             try
             {
-                while (!serverToken.IsCancellationRequested)
+                while (_running && !serverToken.IsCancellationRequested)
                 {
                     TcpClient client;
-#if NETFRAMEWORK
-                    serverToken.ThrowIfCancellationRequested();
-                    client = await listener.AcceptTcpClientAsync();
-#else
-                    client = await listener.AcceptTcpClientAsync(serverToken);
-#endif
+                    try
+                    {
+                        client = await _accept(listener, serverToken);
+                    }
+                    catch (SocketException ex) when (_running && !serverToken.IsCancellationRequested)
+                    {
+                        // Usually transient, such as running out of file descriptors, and the
+                        // listener is still good: ending the loop here would leave a server
+                        // that clients can connect to but that never answers them.
+                        OnErrorOccurred("Error accepting client", ex);
+                        await Task.Delay(backoff.Next(), serverToken);
+                        continue;
+                    }
+
+                    backoff.Reset();
+
+                    if (!_running)
+                    {
+                        client.Close();
+                        break;
+                    }
+
                     // Captured once, at accept time, rather than read again from client.Client
                     // in HandleClientAsync's finally: by teardown time the socket may already be
                     // disposed, and RemoteEndPoint throws ObjectDisposedException on a disposed
                     // socket on every target framework (the same hazard as TcpConnection's
                     // RaiseDisconnected — see CHANGELOG).
-                    var endPoint = client.Client.RemoteEndPoint as IPEndPoint;
+                    IPEndPoint? endPoint;
+                    try
+                    {
+                        endPoint = client.Client.RemoteEndPoint as IPEndPoint;
+                    }
+                    catch (Exception ex) when (ex is SocketException || ex is ObjectDisposedException)
+                    {
+                        // The client was gone before it could be served.
+                        client.Close();
+                        OnErrorOccurred("Error accepting client", ex);
+                        continue;
+                    }
 
                     var keepAlive = _keepAlive;
                     if (keepAlive.HasValue)
@@ -235,14 +272,14 @@ namespace HRpc.Core
             {
                 // Expected during shutdown.
             }
-            catch (ObjectDisposedException) when (serverToken.IsCancellationRequested)
+            catch (Exception) when (!_running || serverToken.IsCancellationRequested)
             {
-                // TcpListener.Stop() (called from StopAsync) disposes the underlying socket while
+                // TcpListener.Stop() (called from StopAsync and Abort) disposes the underlying socket while
                 // an AcceptTcpClientAsync is pending. On net48 that has no overload accepting a
-                // CancellationToken, so the pending accept observes the disposal as
-                // ObjectDisposedException rather than cancellation. Only swallow it when we know
-                // shutdown was requested by us; otherwise fall through and report it, since it may
-                // be a genuine, unrelated disposal.
+                // CancellationToken, and after Abort on any framework, the pending accept fails
+                // with ObjectDisposedException or SocketException rather than cancellation. Only
+                // swallow it when we know shutdown was requested by us; otherwise fall through
+                // and report it, since it may be a genuine, unrelated failure.
             }
             catch (Exception ex)
             {
@@ -283,7 +320,16 @@ namespace HRpc.Core
         {
             _running = false;
 
-            _serverCts?.Cancel();
+            var cts = _serverCts;
+            try
+            {
+                cts?.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+                // A concurrent stop already finished.
+            }
+
             _listener?.Stop();
 
             if (_acceptLoopTask != null)
@@ -295,9 +341,62 @@ namespace HRpc.Core
             await Task.WhenAll(runningTasks);
 
             _clientTasks.Clear();
-            _serverCts?.Dispose();
             _serverCts = null;
+            cts?.Dispose();
             _acceptLoopTask = null;
+        }
+
+        /// <summary>
+        /// Stops the server for an owner that cannot await <see cref="StopAsync"/>, such as
+        /// <see cref="Server.Dispose"/>. The port is released before this returns. Cancelling
+        /// handlers and disconnecting clients happens in the background, so this never waits on
+        /// user code and is safe to call from inside a handler.
+        /// </summary>
+        internal void Abort()
+        {
+            _running = false;
+
+            try
+            {
+                _listener?.Stop();
+            }
+            catch (Exception)
+            {
+                // ignore
+            }
+
+            var cts = _serverCts;
+            if (cts == null)
+            {
+                return;
+            }
+
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    // Runs the handlers' own cancellation callbacks, which may throw.
+                    cts.Cancel();
+                }
+                catch (Exception)
+                {
+                    // ignore
+                }
+
+                foreach (var client in _clientTasks.Keys)
+                {
+                    try { client.Close(); } catch (Exception) { }
+                }
+
+                try
+                {
+                    await StopAsync().ConfigureAwait(false);
+                }
+                catch (Exception)
+                {
+                    // ignore
+                }
+            });
         }
     }
 }

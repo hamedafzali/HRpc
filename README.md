@@ -372,7 +372,19 @@ await client.CloseAsync();
 - A 1.4 client and a 1.3 server, or the reverse, work together. New features that need both sides (request cancellation) turn themselves off against a 1.3 peer.
 - `EventDispatcher.Subscribe(...)` returns `IDisposable`; dispose it to unsubscribe.
 - On Windows, a pipe `ConnectAsync` holds a thread-pool thread while it waits for the server. Opening dozens of pipe connections at once from one process can briefly starve the pool; connect them in smaller batches or raise `ThreadPool.SetMinThreads`.
+- The `SendAndWaitAsync` timeout and cancellation token cover sending as well as waiting. If the peer has stopped reading, the call still ends on time, but a message already partly written finishes in the background and later sends queue behind it.
+- `Dispose()` on a server stops it without waiting for running handlers. Use `StopAsync()` to wait for them.
+- On Linux and macOS a pipe is a Unix domain socket. A plain name such as `my-pipe` lives at `<temp dir>/CoreFxPipe_my-pipe`, where the temp directory is `$TMPDIR` or `/tmp`. An absolute path such as `/tmp/my-app.sock` is used as given, which is easiest when the other side isn't .NET. Keep it short: macOS allows about 104 characters for the whole path.
 - There is no built-in authentication or encryption. For internet-facing use, run behind TLS and an authentication boundary.
+
+## Building from source
+
+You need the .NET 10 SDK or newer, because the library also targets `net10.0`. Running the tests for `net8.0` and `net9.0` needs those runtimes too, and the `net48` tests only run on Windows.
+
+```bash
+dotnet build HRpc.csproj -c Release
+dotnet test Tests/HRpc.Tests.csproj -f net10.0
+```
 
 ## Documentation
 

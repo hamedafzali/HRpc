@@ -11,13 +11,18 @@ before the `\n` is tolerated and stripped (CRLF-terminated peers work correctly)
 line is exactly one envelope; there is no batching or multiplexing of multiple envelopes
 onto one line.
 
-A connection carries a stream of these lines in one direction at a time per transport
-class — `TcpConnection`/`PipeConnection` receive from a `TcpServer`/`PipeServer`, and send
-via `SendAsync`. The server writes back to a client in only two cases:
-`PipeServer.InitialMessage` (a single envelope sent once, immediately after a client
-connects, before that client's own messages are read) and the `response`/`errorResponse`
-to a request (see [Request/response](#requestresponse-v130)). There is no unsolicited
-server-to-client push yet; it is planned for 1.4.0 (see [ROADMAP.md](ROADMAP.md)).
+Lines flow independently in both directions, and either side may send at any time. A server
+writes to a client in these cases:
+
+- `PipeServer.InitialMessage`: one envelope, sent once when a client connects, before that
+  client's own messages are read.
+- The `response` or `errorResponse` to a request (see
+  [Request/response](#requestresponse-v130)).
+- A single `hello`, only to a client that advertised capabilities (see
+  [Capabilities and cancellation](#capabilities-and-cancellation-v140)).
+- Server push since v1.4.0: `SendAsync(clientId, message)` and `BroadcastAsync(message)` send
+  ordinary events. A client must be ready to receive one at any time, including between its
+  own request and the response.
 
 ### Maximum message size
 
@@ -60,7 +65,7 @@ the classification below.
 | Error class | Example | `ErrorOccurred` fires? | Connection survives? | What the peer should expect |
 |---|---|---|---|---|
 | **FATAL** | `LineTooLongException` (oversized line, no `\n` seen), `UnsupportedProtocolVersionException` (`v` outside the supported range), `IOException`/`ObjectDisposedException` (genuine transport failure) | Yes | **No** — connection is dropped | The offending message is never delivered, no further messages on this connection are read, `Disconnected`/`ClientDisconnected` fires. A new connection must be established to continue. |
-| **RECOVERABLE** | Malformed JSON inside a correctly `\n`-terminated line; any other non-version-related deserialization failure | Yes | **Yes** — read loop continues | The offending message is skipped and never delivered as a `MessageReceived` event. The *next* line on the same connection is read and processed normally — no reconnect needed. |
+| **RECOVERABLE** | Malformed JSON inside a correctly `\n`-terminated line; any other non-version-related deserialization failure; since v1.4.2, a request (`type: "request"` with a `cid`) whose `eventName` is `null` | Yes | **Yes** — read loop continues | The offending message is skipped and never delivered as a `MessageReceived` event. The *next* line on the same connection is read and processed normally — no reconnect needed. |
 | **Subscriber exception** | A `MessageReceived` handler throws (application bug, not a protocol violation) | Yes, with a message identifying it as coming from a subscriber | **Yes** — unaffected | The message *was* successfully framed and parsed; the failure is isolated to one handler. Other subscribers on the same event still receive the message, and the connection keeps reading normally. |
 
 Implementation notes:
@@ -81,6 +86,9 @@ Implementation notes:
   itself (`LineTooLongException`, or a transport-level `IOException`/
   `ObjectDisposedException`) is fatal by construction — it is never routed through the
   recoverable path at all, since it isn't thrown from inside `Deserialize`.
+- A request with a null `eventName` is valid JSON, so `Deserialize` accepts it. The server's
+  read loop rejects it with a `FormatException` through the same recoverable path and sends
+  no reply. Before v1.4.2 it disconnected the client.
 - `MessageReceived` subscribers are invoked individually (via `Utils.SafeInvoke`, which
   walks the event's `GetInvocationList()`), not as a single blanket call. A subscriber's
   exception is caught around *that one delegate only*, reported through `ErrorOccurred`,
@@ -320,7 +328,9 @@ with a freshly generated `cid`, and returns a `Task<IEventMessage>` that complet
   via a linked `CancellationTokenSource`. Since v1.4.0, a response that arrives after the
   timeout or cancellation is discarded (see
   [Late responses are dropped](#late-responses-are-dropped)), and a 1.4+ server is told to
-  cancel the request.
+  cancel the request. Since v1.4.2, `timeout` and the token also cover sending the request:
+  one still queued behind another write is never sent, and one already partly written is
+  finished in the background, because stopping it part-way would corrupt the framing.
 - **Connection drops while pending**: every still-pending `SendAndWaitAsync` call on that
   connection faults with `InvalidOperationException("Connection closed while awaiting a
   response.")`, so a dropped connection never leaves a caller awaiting forever.

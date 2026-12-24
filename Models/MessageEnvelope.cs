@@ -196,12 +196,9 @@ namespace HRpc.Models
 
 
         /// <summary>
-        /// Correlation id for a future request/response layer (v1.3.0+). RESERVED: v1.2.0 does not
-        /// generate, interpret, or match on this field in any way — it exists purely so the wire
-        /// format doesn't need another breaking change when request/response semantics are added.
-        /// Absent on ordinary fire-and-forget events, and never auto-generated. Omitted from the
-        /// wire entirely when null, so a 1.2.0 fire-and-forget message stays exactly as small as a
-        /// 1.1.x one.
+        /// Correlation id (v1.3.0+). <c>SendAndWaitAsync</c> generates one per request, and the
+        /// reply, or a cancel, carries the same value. Absent on ordinary fire-and-forget events,
+        /// and omitted from the wire entirely when null.
         /// </summary>
 #if NETFRAMEWORK
         [JsonProperty("cid", NullValueHandling = NullValueHandling.Ignore)]
@@ -212,13 +209,10 @@ namespace HRpc.Models
         public string? Cid { get; set; }
 
         /// <summary>
-        /// Message-type discriminator for a future request/response layer (v1.3.0+). RESERVED:
-        /// v1.2.0 defines the known values below as documentation/convenience constants only — it
-        /// does not validate, dispatch on, or otherwise interpret this field. An absent or
-        /// unrecognized value is never fatal and is never rejected by <see cref="Deserialize"/>;
-        /// what (if anything) a future version does with an unrecognized value is deferred to
-        /// whichever version implements request/response. Omitted from the wire entirely when
-        /// null.
+        /// Message-type discriminator (v1.3.0+), one of the constants below. An absent value means
+        /// an ordinary event. An unrecognized value is never fatal and is never rejected by
+        /// <see cref="Deserialize"/>: the message is delivered as an ordinary event. Omitted from
+        /// the wire entirely when null.
         /// </summary>
 #if NETFRAMEWORK
         [JsonProperty("type", NullValueHandling = NullValueHandling.Ignore)]
@@ -231,13 +225,13 @@ namespace HRpc.Models
         /// <summary>Known <see cref="Type"/> value for an ordinary fire-and-forget event.</summary>
         public const string MessageTypeEvent = "event";
 
-        /// <summary>Known <see cref="Type"/> value for a future request (RESERVED, v1.3.0+).</summary>
+        /// <summary>Known <see cref="Type"/> value for a request that expects a reply (v1.3.0+).</summary>
         public const string MessageTypeRequest = "request";
 
-        /// <summary>Known <see cref="Type"/> value for a future response (RESERVED, v1.3.0+).</summary>
+        /// <summary>Known <see cref="Type"/> value for a successful reply (v1.3.0+).</summary>
         public const string MessageTypeResponse = "response";
 
-        /// <summary>Known <see cref="Type"/> value for a future error response (RESERVED, v1.3.0+).</summary>
+        /// <summary>Known <see cref="Type"/> value for a reply to a request that failed (v1.3.0+).</summary>
         public const string MessageTypeErrorResponse = "errorResponse";
 
         /// <summary>
@@ -271,9 +265,9 @@ namespace HRpc.Models
         public string[]? Caps { get; set; }
 
         /// <summary>
-        /// Error payload for a future error-response layer (v1.3.0+). RESERVED: fields only, no
-        /// propagation or interpretation logic exists in v1.2.0. Omitted from the wire entirely
-        /// when null.
+        /// Why a request failed (v1.3.0+). Set only on an <see cref="MessageTypeErrorResponse"/>,
+        /// which the caller sees as a <c>RequestFailedException</c>. Omitted from the wire
+        /// entirely when null.
         /// </summary>
 #if NETFRAMEWORK
         [JsonProperty("error", NullValueHandling = NullValueHandling.Ignore)]
@@ -363,9 +357,8 @@ namespace HRpc.Models
     }
 
     /// <summary>
-    /// Error payload for a future error-response layer (v1.3.0+). RESERVED: this type exists only
-    /// to give <see cref="MessageEnvelope.Error"/> a wire shape now, so v1.3.0 doesn't need another
-    /// breaking format change. No HRpc code in v1.2.0 constructs, propagates, or interprets one.
+    /// Why a request failed (v1.3.0+): the wire shape of <see cref="MessageEnvelope.Error"/>. When
+    /// a server's request handler throws, HRpc fills it from the exception.
     /// </summary>
     public class MessageError
     {

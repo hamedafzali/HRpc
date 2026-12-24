@@ -86,14 +86,22 @@ namespace HRpc.Core
 
         // Serializes writes: concurrent WriteAsync calls on one stream can interleave partial
         // writes and corrupt the newline framing.
-        public async Task WriteAsync(MessageEnvelope envelope, CancellationToken cancellationToken = default)
+        public Task WriteAsync(MessageEnvelope envelope, CancellationToken cancellationToken = default)
+        {
+            return WriteAsync(envelope, cancellationToken, cancellationToken);
+        }
+
+        // queueToken abandons a message still waiting for its turn, which is always safe.
+        // writeToken can stop one part-way, which corrupts the framing: only for a stream that is
+        // about to be closed.
+        private async Task WriteAsync(MessageEnvelope envelope, CancellationToken queueToken, CancellationToken writeToken)
         {
             var bytes = Encoding.UTF8.GetBytes(envelope.Serialize() + "\n");
 
-            await _writeLock.WaitAsync(cancellationToken).ConfigureAwait(false);
+            await _writeLock.WaitAsync(queueToken).ConfigureAwait(false);
             try
             {
-                await _stream.WriteAsync(bytes, 0, bytes.Length, cancellationToken).ConfigureAwait(false);
+                await _stream.WriteAsync(bytes, 0, bytes.Length, writeToken).ConfigureAwait(false);
             }
             finally
             {
@@ -194,12 +202,25 @@ namespace HRpc.Core
                     // 1.3. Repeated until one write succeeds; the server answers hello once.
                     Caps = Volatile.Read(ref _capsSent) == 0 ? LocalCaps : null,
                 };
-                await WriteAsync(envelope).ConfigureAwait(false);
-                Volatile.Write(ref _capsSent, 1);
 
+                // Started before sending: a peer that has stopped reading blocks the write.
                 using var timeoutCts = new CancellationTokenSource(timeout);
                 using var linkedCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken, timeoutCts.Token);
                 using var registration = linkedCts.Token.Register(() => tcs.TrySetCanceled(linkedCts.Token));
+
+                var sending = SendRequestAsync(envelope, linkedCts.Token);
+                await Task.WhenAny(sending, tcs.Task).ConfigureAwait(false);
+                if (sending.IsFaulted)
+                {
+                    await sending.ConfigureAwait(false);
+                }
+
+                // Either sent, abandoned before its turn to be written, or still being written.
+                // In the last case the write is left to finish in the background, because
+                // stopping it part-way would corrupt the framing for every later message.
+                _ = sending.ContinueWith(t => _ = t.Exception, CancellationToken.None,
+                    TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                    TaskScheduler.Default);
 
                 MessageEnvelope response;
                 try
@@ -208,7 +229,11 @@ namespace HRpc.Core
                 }
                 catch (OperationCanceledException)
                 {
-                    Abandon(cid, message.EventName);
+                    if (!sending.IsCanceled)
+                    {
+                        Abandon(cid, message.EventName);
+                    }
+
                     if (timeoutCts.IsCancellationRequested && !cancellationToken.IsCancellationRequested)
                     {
                         throw new TimeoutException($"No response for request '{message.EventName}' (cid {cid}) within {timeout}.");
@@ -228,6 +253,12 @@ namespace HRpc.Core
             {
                 _pendingRequests.TryRemove(cid, out _);
             }
+        }
+
+        private async Task SendRequestAsync(MessageEnvelope envelope, CancellationToken queueToken)
+        {
+            await WriteAsync(envelope, queueToken, CancellationToken.None).ConfigureAwait(false);
+            Volatile.Write(ref _capsSent, 1);
         }
 
         /// <summary>
@@ -352,6 +383,14 @@ namespace HRpc.Core
                     RequestState? request = null;
                     if (message.Type == MessageEnvelope.MessageTypeRequest && message.Cid != null)
                     {
+                        if (message.EventName == null)
+                        {
+                            // Valid JSON but not a valid request; as recoverable as a parse error.
+                            await queue.AddAsync(new WorkItem(new FormatException("Request has a null eventName.")),
+                                lifetimeCts.Token).ConfigureAwait(false);
+                            continue;
+                        }
+
                         request = new RequestState(message.Cid, CancellationTokenSource.CreateLinkedTokenSource(lifetimeCts.Token));
                         request.Registered = _inflight.TryAdd(message.Cid, request);
                     }

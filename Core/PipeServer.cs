@@ -18,7 +18,11 @@ namespace HRpc.Core
         private CancellationTokenSource? _serverCts;
         private volatile bool _running;
         private string _pipeName = string.Empty;
+        private volatile bool _disposed;
         private Task? _acceptLoopTask;
+
+        // A field so tests can make creating an instance fail the way the OS does.
+        private Func<string, bool, NamedPipeServerStream> _createPipe = PipeAccess.CreateServer;
 
         // The one instance waiting for a client, disposed by StopAsync to unblock the accept loop.
         private volatile NamedPipeServerStream? _waitingStream;
@@ -130,13 +134,13 @@ namespace HRpc.Core
         }
 
         /// <summary>
-        /// Sets up server state synchronously, then returns -- it does NOT wait for the server
+        /// Creates the pipe synchronously, then returns -- it does NOT wait for the server
         /// to stop. The accept loop that used to run inline here (so the returned Task only
         /// completed on shutdown, meaning `await StartAsync(...)` never returned while the
         /// server was up) now runs as a detached background loop tracked by
         /// <see cref="_acceptLoopTask"/>, which <see cref="StopAsync"/> awaits during teardown.
-        /// Synchronous validation failures (bad pipe name, already running) still throw directly
-        /// from this call, as before; failures during the background accept loop itself are
+        /// Synchronous failures (bad pipe name, already running, and since 1.4.2 a pipe that
+        /// cannot be created) throw directly from this call; failures during the background accept loop itself are
         /// reported via <see cref="ErrorOccurred"/>, matching how
         /// <see cref="HandleClientAsync"/> already reports its own background failures.
         /// </summary>
@@ -147,66 +151,103 @@ namespace HRpc.Core
                 throw new ArgumentException("Pipe name cannot be null/empty.", nameof(pipeName));
             }
 
+            if (_disposed)
+            {
+                throw new ObjectDisposedException(nameof(PipeServer));
+            }
+
             if (_running)
             {
                 throw new InvalidOperationException("Server is already running.");
             }
 
+            var currentUserOnly = CurrentUserOnly;
+            var cts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            NamedPipeServerStream first;
+            try
+            {
+                first = _createPipe(pipeName, currentUserOnly);
+            }
+            catch
+            {
+                cts.Dispose();
+                throw;
+            }
+
             _pipeName = pipeName;
             _running = true;
-            _serverCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            _serverCts = cts;
 
-            _acceptLoopTask = RunAcceptLoopAsync(pipeName, _serverCts.Token);
+            _acceptLoopTask = RunAcceptLoopAsync(pipeName, currentUserOnly, first, cts.Token);
 
             return Task.CompletedTask;
         }
 
-        private async Task RunAcceptLoopAsync(string pipeName, CancellationToken serverToken)
+        private async Task RunAcceptLoopAsync(string pipeName, bool currentUserOnly, NamedPipeServerStream first,
+            CancellationToken serverToken)
         {
-            var currentUserOnly = CurrentUserOnly;
-            NamedPipeServerStream? spare = null;
+            var backoff = new AcceptBackoff();
+
+            // Two instances exist at a time: one waiting for a client, plus an idle spare that
+            // becomes the next waiting instance. Before 1.4 a new instance was created on every
+            // loop iteration without waiting, which leaked instances and spun a CPU core while
+            // idle. One instance alone is not enough:
+            // - On Unix, instances of one name share a listening socket that closes with the
+            //   last instance. If a short-lived client's instance is disposed before the next
+            //   one exists, clients already queued on that socket are silently dropped: their
+            //   connect succeeded, but no server ever sees them.
+            // - On Windows, a client that arrives while no instance exists has to retry.
+            NamedPipeServerStream? spare = first;
 
             try
             {
-                // Two instances exist at a time: one waiting for a client, plus an idle spare
-                // that becomes the next waiting instance. Before 1.4 a new instance was created
-                // on every loop iteration without waiting, which leaked instances and spun a CPU
-                // core while idle. One instance alone is not enough:
-                // - On Unix, instances of one name share a listening socket that closes with the
-                //   last instance. If a short-lived client's instance is disposed before the next
-                //   one exists, clients already queued on that socket are silently dropped:
-                //   their connect succeeded, but no server ever sees them.
-                // - On Windows, a client that arrives while no instance exists has to retry.
-                spare = PipeAccess.CreateServer(pipeName, currentUserOnly);
-
-                while (!serverToken.IsCancellationRequested)
+                while (_running && !serverToken.IsCancellationRequested)
                 {
-                    var serverStream = spare;
-                    spare = PipeAccess.CreateServer(pipeName, currentUserOnly);
+                    var serverStream = spare ?? TryCreatePipe(pipeName, currentUserOnly);
+                    spare = null;
+                    if (serverStream == null)
+                    {
+                        // Out of file descriptors, for example. Keep trying: ending the loop
+                        // would leave a server that looks alive but never accepts again.
+                        await Task.Delay(backoff.Next(), serverToken).ConfigureAwait(false);
+                        continue;
+                    }
+
+                    // Set before anything else can fail, so Dispose and StopAsync can find it.
                     _waitingStream = serverStream;
 
                     try
                     {
+                        // Without a spare the server still works; the next iteration retries.
+                        spare = TryCreatePipe(pipeName, currentUserOnly);
                         await serverStream.WaitForConnectionAsync(serverToken).ConfigureAwait(false);
                     }
                     catch (Exception ex)
                     {
                         try { serverStream.Dispose(); } catch { }
 
-                        if (serverToken.IsCancellationRequested)
+                        if (!_running || serverToken.IsCancellationRequested)
                         {
                             break;
                         }
 
                         // A client that connects and vanishes at once can fail the wait; keep
-                        // serving the others. The pause stops a persistent failure from spinning.
+                        // serving the others.
                         OnErrorOccurred("Error accepting pipe client", ex);
-                        await Task.Delay(50, serverToken).ConfigureAwait(false);
+                        await Task.Delay(backoff.Next(), serverToken).ConfigureAwait(false);
                         continue;
                     }
                     finally
                     {
                         _waitingStream = null;
+                    }
+
+                    backoff.Reset();
+
+                    if (!_running)
+                    {
+                        try { serverStream.Dispose(); } catch { }
+                        break;
                     }
 
                     var task = HandleClientAsync(serverStream, serverToken);
@@ -231,6 +272,23 @@ namespace HRpc.Core
             {
                 try { spare?.Dispose(); } catch { }
                 _running = false;
+            }
+        }
+
+        private NamedPipeServerStream? TryCreatePipe(string pipeName, bool currentUserOnly)
+        {
+            try
+            {
+                return _createPipe(pipeName, currentUserOnly);
+            }
+            catch (Exception ex)
+            {
+                if (_running)
+                {
+                    OnErrorOccurred("Error creating pipe instance", ex);
+                }
+
+                return null;
             }
         }
 
@@ -263,7 +321,14 @@ namespace HRpc.Core
             _running = false;
 
             var cts = _serverCts;
-            cts?.Cancel();
+            try
+            {
+                cts?.Cancel();
+            }
+            catch (ObjectDisposedException)
+            {
+                // A concurrent stop already finished.
+            }
 
             try
             {
@@ -295,22 +360,63 @@ namespace HRpc.Core
             await Task.WhenAll(runningTasks).ConfigureAwait(false);
 
             _clientTasks.Clear();
-            cts?.Dispose();
             _serverCts = null;
+            cts?.Dispose();
             _acceptLoopTask = null;
         }
 
+        /// <summary>
+        /// Stops the server without waiting for it: new clients are refused, and handlers are
+        /// cancelled and clients disconnected in the background, so this never waits on user code
+        /// and is safe to call from inside a handler. Use <see cref="StopAsync"/> to wait for
+        /// running handlers to finish. A disposed server cannot be started again.
+        /// </summary>
         public void Dispose()
         {
+            if (_disposed)
+            {
+                return;
+            }
+
+            _disposed = true;
+            _running = false;
+
             try
             {
-                _running = false;
-
+                _waitingStream?.Dispose();
             }
             catch (Exception)
             {
                 // ignore
             }
+
+            var cts = _serverCts;
+            if (cts == null)
+            {
+                return;
+            }
+
+            _ = Task.Run(async () =>
+            {
+                try
+                {
+                    // Runs the handlers' own cancellation callbacks, which may throw.
+                    cts.Cancel();
+                }
+                catch (Exception)
+                {
+                    // ignore
+                }
+
+                try
+                {
+                    await StopAsync().ConfigureAwait(false);
+                }
+                catch (Exception)
+                {
+                    // ignore
+                }
+            });
         }
     }
 }

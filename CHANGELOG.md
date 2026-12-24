@@ -4,6 +4,38 @@ All notable changes to HRpc are documented in this file.
 
 ## [Unreleased]
 
+Bug fixes only: no new API and no wire change.
+
+### Fixed
+
+- **`Server.Dispose()` stops the server.** It used to drop its reference while the listener
+  kept accepting clients and running handlers. Changing `TransportType` or calling
+  `StartAsync` twice leaked a server the same way. `Dispose()` now closes the listener,
+  cancels handlers and disconnects clients, without waiting for handlers to finish.
+  `PipeServer.Dispose()` does the same, and a disposed `PipeServer` throws
+  `ObjectDisposedException` if started again.
+- **A failed accept no longer stops a server for good.** A transient error, such as running
+  out of file descriptors, ended the accept loop: later clients connected but were never
+  served. `TcpServer` and `PipeServer` now raise `ErrorOccurred`, pause (50 ms, doubling to
+  1 s) and keep accepting.
+- **The `SendAndWaitAsync` timeout and cancellation token cover sending.** The clock used to
+  start after the write, so a peer that had stopped reading blocked the call indefinitely.
+  A message already partly written still finishes in the background, to keep the framing
+  intact. A request still queued behind it is not sent at all.
+- **A request with `"eventName": null` no longer disconnects the client.** It raises
+  `ErrorOccurred` and is skipped, like malformed JSON.
+- **`PipeServer.StartAsync` throws when the pipe cannot be created**, for example because
+  the name is too long. It used to return normally and only raise `ErrorOccurred`. Code that
+  relied on that event for startup failures now needs to catch the exception.
+
+### Documentation
+
+- `PROTOCOL.md` describes server push, which it still listed as planned.
+- The README covers where pipe sockets live on Linux and macOS, absolute-path pipe names,
+  and building from source.
+- The `MessageEnvelope` XML docs describe `Cid`, `Type` and `Error` as they work today.
+- Added the MIT `LICENSE` file the package already declared.
+
 ## [1.4.1] - 2026-10-26
 
 ### Fixed

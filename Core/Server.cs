@@ -232,7 +232,7 @@ namespace HRpc.Core
                 _tcpServer.ClientDisconnected -= OnClientDisconnected;
                 _tcpServer.MessageReceived -= OnMessageReceived;
                 _tcpServer.ErrorOccurred -= OnErrorOccurred;
-                // TcpServer doesn't implement IDisposable, so no dispose
+                _tcpServer.Abort();
                 _tcpServer = null;
             }
 
