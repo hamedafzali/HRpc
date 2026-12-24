@@ -3,7 +3,7 @@
 Where HRpc is heading, and why. This is a plan, not a promise: priorities can change, and
 nothing here ships until it appears in [`CHANGELOG.md`](../CHANGELOG.md).
 
-_Last reviewed: 2026-12-24, against 1.4.1._
+_Last reviewed: 2026-12-24, against 1.4.2._
 
 ## Where HRpc fits
 
@@ -21,7 +21,7 @@ them at their own game. It should be the best choice in its own niche.
 app, a Python script, an Electron/Tauri UI, an AI agent) with plain newline-delimited JSON.
 The plan below works in this order:
 
-1. **Be dependable.** Fix the known defects before adding features (1.4.2).
+1. **Be dependable.** Fix known defects before adding features (done in 1.4.2).
 2. **Be safe by default** and run as a sidecar: bind address, send timeouts, stdio, AOT (1.5).
 3. **Speak to everything.** A language-neutral protocol spec plus small reference clients (1.6).
 4. **Grow on demand.** WebSocket, TLS and the MCP bridge wait for someone to ask for them.
@@ -36,32 +36,9 @@ The plan below works in this order:
 | 1.3.2 | `net10.0` target, ahead of .NET 8/9 end of support on 2026-11-10. CI on Linux **and macOS** for every modern target. |
 | 1.4.0 | Server push (`SendAsync`/`BroadcastAsync`, client ids), request cancellation with a `RequestContext` token, `MaxConcurrentRequests`, late replies dropped, TCP `KeepAlive`, `CurrentUserOnly` pipes, a shared internal transport core, and a fix for the `PipeServer` idle CPU/memory leak. Wire-compatible with 1.3 in both directions, tested against the released 1.3.2 binary. |
 | 1.4.1 | `HRpc.dll` carries the package version instead of 0.0.0.0. |
+| 1.4.2 | Reliability fixes: `Server.Dispose()` stops the server, servers survive failed accepts, the `SendAndWaitAsync` timeout covers sending, a null `eventName` no longer drops the client, and `PipeServer.StartAsync` throws when it cannot create the pipe. MIT `LICENSE` file and corrected docs. |
 
-## 1.4.2: reliability fixes (next)
-
-**Status: implemented, not yet released.**
-
-Bug fixes only: no new API and no wire change. Each was reproduced against 1.4.1 on
-2026-12-24 (macOS, `net10.0`). Each fix needs a regression test.
-
-| # | Defect | Fix |
-|---|--------|-----|
-| 1 | **`Server.Dispose()` does not stop the server.** On both TCP and pipes it drops the reference while the listener keeps accepting clients and running handlers. `PipeServer.Dispose()` only clears a flag, and `TcpServer` is not disposable. Changing `TransportType` or calling `StartAsync` twice leaks a server the same way. | `Dispose()` cancels the server and closes its listener and clients without blocking on handlers. |
-| 2 | **One failed accept stops a `TcpServer` for good.** A transient error, such as running out of file descriptors, ends the accept loop. Later clients connect at the OS level but are never served. | Report the error, pause briefly and keep accepting. `PipeServer` had the same problem when creating a pipe instance failed. |
-| 3 | **The `SendAndWaitAsync` timeout does not cover sending.** The clock starts after the write, so a peer that stops reading blocks the call indefinitely. The cancellation token is ignored during that time too. | Start the clock before the write. On timeout, stop waiting but let the write finish: aborting it part-way would corrupt the framing. |
-| 4 | **A request with `"eventName": null` drops the client.** The handler lookup throws outside the recoverable path. | Treat it as a malformed message: raise `ErrorOccurred`, skip it, keep the connection. |
-| 5 | **`PipeServer.StartAsync` succeeds when the pipe cannot be created**, for example when the name is too long. The error only reaches `ErrorOccurred`. | Create the first pipe instance before returning, so the call throws like TCP does for a port in use. |
-
-Housekeeping in the same release:
-
-- `PROTOCOL.md` still says there is no server push and that it is planned for 1.4.0. Correct it.
-- Document the real pipe socket path and the absolute-path option (see
-  [Cross-platform notes](#cross-platform-notes)).
-- Remove the "RESERVED for v1.3.0" wording from the `MessageEnvelope` XML docs.
-- Add a `LICENSE` file. The package declares MIT but the repository has no license text.
-- Add a README note that building needs the .NET 10 SDK or newer.
-
-## 1.5.0: safe defaults and sidecars
+## 1.5.0: safe defaults and sidecars (next)
 
 | Item | Why | Notes |
 |------|-----|-------|

@@ -4,6 +4,8 @@ All notable changes to HRpc are documented in this file.
 
 ## [Unreleased]
 
+## [1.4.2] - 2026-12-24
+
 Bug fixes only: no new API and no wire change.
 
 ### Fixed

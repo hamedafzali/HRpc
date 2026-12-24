@@ -5,7 +5,7 @@
     <LangVersion>latest</LangVersion>
     <GeneratePackageOnBuild>true</GeneratePackageOnBuild>
     <Nullable>enable</Nullable>
-    <Version>1.4.1</Version>
+    <Version>1.4.2</Version>
     <Authors>Hamed Afzali</Authors>
     <Company>PixelWizards</Company>
     <Description>HRpc - Event-driven messaging framework for .NET (TCP and local Named Pipes)</Description>
@@ -16,12 +16,16 @@
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <!-- Shown on nuget.org's "Release Notes" tab and in Visual Studio's package manager.
          Plain text, not Markdown. Rewrite it for every release (see docs/RELEASING.md). -->
-    <PackageReleaseNotes>1.4.1 - fixes the assembly version; no code or wire changes.
+    <PackageReleaseNotes>1.4.2 - reliability fixes; no new API and no wire changes. Recommended for everyone on 1.4.
 
 Fixed:
-- The DLL reported version 0.0.0.0. It now carries the package version (AssemblyVersion, FileVersion and InformationalVersion).
+- Server.Dispose() now stops the server. The listener used to keep accepting clients and running handlers.
+- TcpServer and PipeServer keep accepting after a transient failure, such as running out of file descriptors.
+- The SendAndWaitAsync timeout and cancellation token also cover sending, so a peer that stops reading can no longer block the call.
+- A request with a null eventName is reported and skipped instead of disconnecting the client.
+- PipeServer.StartAsync throws when the pipe cannot be created.
 
-1.4.0 added server push, client ids, request cancellation, MaxConcurrentRequests, KeepAlive and CurrentUserOnly, all opt-in and compatible with 1.3 in both directions.
+Behavior changes: code that watched ErrorOccurred for pipe startup failures must now catch an exception from StartAsync, and a disposed PipeServer cannot be started again.
 
 Full changelog: https://github.com/hamedafzali/HRpc/blob/main/CHANGELOG.md
 Samples: https://github.com/hamedafzali/HRpc/blob/main/docs/SAMPLES.md</PackageReleaseNotes>
