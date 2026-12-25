@@ -3,7 +3,7 @@
 Where HRpc is heading, and why. This is a plan, not a promise: priorities can change, and
 nothing here ships until it appears in [`CHANGELOG.md`](../CHANGELOG.md).
 
-_Last reviewed: 2026-12-24, against 1.4.2._
+_Last reviewed: 2026-12-25, against 2.0.0._
 
 ## Where HRpc fits
 
@@ -21,10 +21,12 @@ them at their own game. It should be the best choice in its own niche.
 app, a Python script, an Electron/Tauri UI, an AI agent) with plain newline-delimited JSON.
 The plan below works in this order:
 
-1. **Be dependable.** Fix known defects before adding features (done in 1.4.2).
-2. **Be safe by default** and run as a sidecar: bind address, send timeouts, stdio, AOT (1.5).
-3. **Speak to everything.** A language-neutral protocol spec plus small reference clients (1.6).
-4. **Grow on demand.** WebSocket, TLS and the MCP bridge wait for someone to ask for them.
+1. **Be dependable and safe by default.** Done in 1.4.2 and 2.0.
+2. **Phase 1: run as a sidecar.** Stdio transport and Native AOT (2.1).
+3. **Phase 2: speak to everything.** A language-neutral protocol spec plus small reference
+   clients (2.2).
+4. **Phase 3: stream.** Several response chunks for one request (2.3).
+5. **Grow on demand.** WebSocket, TLS and the MCP bridge wait for someone to ask for them.
 
 ## Shipped
 
@@ -37,23 +39,16 @@ The plan below works in this order:
 | 1.4.0 | Server push (`SendAsync`/`BroadcastAsync`, client ids), request cancellation with a `RequestContext` token, `MaxConcurrentRequests`, late replies dropped, TCP `KeepAlive`, `CurrentUserOnly` pipes, a shared internal transport core, and a fix for the `PipeServer` idle CPU/memory leak. Wire-compatible with 1.3 in both directions, tested against the released 1.3.2 binary. |
 | 1.4.1 | `HRpc.dll` carries the package version instead of 0.0.0.0. |
 | 1.4.2 | Reliability fixes: `Server.Dispose()` stops the server, servers survive failed accepts, the `SendAndWaitAsync` timeout covers sending, a null `eventName` no longer drops the client, and `PipeServer.StartAsync` throws when it cannot create the pipe. MIT `LICENSE` file and corrected docs. |
+| 2.0.0 | Safe defaults (TCP on loopback, pipes for the current user), `BindAddress`, `SendTimeout`, cancellable sends, immediate `NoHandler` errors, `await using`, IPv6 targets, complete per-transport interfaces. `Logger` and the `net9.0` build removed. Modern .NET tested on Windows and on .NET 11. Wire-compatible with 1.x. |
 
-## 1.5.0: safe defaults and sidecars (next)
+## Phase 1, 2.1.0: sidecars
 
 | Item | Why | Notes |
 |------|-----|-------|
-| **`BindAddress` for TCP servers** | A TCP server listens on every network interface, there is no authentication, and there is no way to restrict it. | A property on `TcpServer` and `Server`. The default stays "all interfaces" for compatibility, and every sample sets loopback. The default changes in 2.0. |
-| **`SendTimeout` and cancellable sends** | One client that stops reading blocks `BroadcastAsync` for its caller indefinitely. | A timed-out write leaves a partial line, so the server must drop that client. Add `CancellationToken` overloads to `SendAsync` and `BroadcastAsync`. |
-| **Fast failure for unknown requests** | Calling an event name with no handler waits for the full timeout. | Reply `errorResponse` with code `NoHandler` when there is no handler **and** no `MessageReceived` subscriber. Otherwise keep the current fall-through. |
-| **`IAsyncDisposable`** on servers and connections | `await using` gives a clean, awaited shutdown. | `net8.0+` only; `net48` keeps `StopAsync`. |
 | **Stdio transport** | Talk to a child process with no ports, pipe names or firewall prompts. The easiest way for an Electron/Tauri app or a script to run a .NET helper. | One peer per process. `MessageSession` already works on any `Stream`; it needs separate read and write streams. Anything else that writes to stdout corrupts the stream, so document sending logs to stderr. |
 | **Native AOT and trimming** | Sidecars and CLI tools are the main AOT users. | An AOT-analyzer build reports `IL2026`, `IL3050` and `IL2090` warnings. Use a source-generated context for the envelope, add `JsonTypeInfo<T>` payload overloads, and publish an AOT smoke test in CI. |
-| **Target frameworks** | .NET 8 and 9 both reached end of support on 2026-11-10, and .NET 11 is out. | Drop the `net9.0` build; .NET 9 apps use the `net8.0` one. Keep `net8.0` as the floor. Run the tests on .NET 11 without adding a target. |
 
-Also test `net8.0+` on Windows in CI. Today only `net48` runs there, so the modern build's
-Windows pipe code has no coverage.
-
-## 1.6.0: cross-language support
+## Phase 2, 2.2.0: cross-language support
 
 This is what sets HRpc apart from the alternatives, so it comes before more transports.
 
@@ -66,7 +61,7 @@ This is what sets HRpc apart from the alternatives, so it comes before more tran
 3. **Reference clients** for **Python** first, then **TypeScript/Node**. Each is a few hundred
    lines, kept in this repo and tested in CI against the .NET server over TCP and Unix sockets.
 
-## 1.7.0: streaming responses
+## Phase 3, 2.3.0: streaming responses
 
 A request can get several response chunks under one `cid`, read on the caller's side as an
 `IAsyncEnumerable`. Useful for progress, large results and LLM token streams. It is negotiated
@@ -88,16 +83,14 @@ Designed but not scheduled. Each starts when a real user needs it.
 | **Heartbeat** | A ping/pong envelope for pipes and half-open proxies, which TCP `KeepAlive` does not cover. |
 | **In-memory transport** | For tests. Tests on unique pipe names work well today. |
 
-## 2.0: breaking cleanup (only when there's enough to justify it)
+## For 3.0, when there's enough to justify it
 
-- Remove `Utils.Logger` (obsolete since 1.3.1).
-- Fix interface naming: `ITcpServer` is used for pipes too, and `IPipeConnection` inherits
-  `ITcpConnection`.
-- Add the 1.3 to 1.7 methods (`SendAndWaitAsync`, `OnRequest`, push) to the interfaces.
-- Make pipes `CurrentUserOnly` and TCP servers loopback-only by default (secure by default).
-- Re-evaluate `net48` + Newtonsoft versus `netstandard2.0` + System.Text.Json. One serializer
-  everywhere would remove a whole class of behavior differences between `net48` and `net8.0+`.
-  It could also make HRpc usable from Unity (see below).
+- Remove `TcpClientWrapper`, `PipeClientWrapper`, `ITcpClient` and `IPipeClient` (obsolete since
+  2.0).
+- Replace the `net48` + Newtonsoft build with `netstandard2.0` + System.Text.Json. One serializer
+  everywhere would remove a class of behavior differences, and could make HRpc usable from Unity.
+  Considered for 2.0 and left out: it changes the type of `PayloadValue` for every .NET Framework
+  user and adds several package dependencies to a library that has one, with no user asking for it.
 
 ## Cross-platform notes
 
@@ -105,13 +98,13 @@ How HRpc behaves on each platform today, and what the plan changes.
 
 | Platform | TCP | Named pipes | Notes / plan |
 |----------|-----|-------------|--------------|
-| **Windows** (`net48`, `net8+`) | ✅ | ✅ Native Windows pipes | `net48` tested in CI. `net8+` is only tested on Linux/macOS until 1.5. |
+| **Windows** (`net48`, `net8+`) | ✅ | ✅ Native Windows pipes | Tested in CI, both `net48` and `net8+` (since 2.0). |
 | **Linux** (`net8+`) | ✅ | ✅ Emulated (see below) | Tested in CI. |
 | **macOS** (`net8+`) | ✅ | ✅ Emulated, short-path caveat | Tested in CI since 1.3.2. |
 | **Browser / Blazor WASM** | ❌ No raw sockets | ❌ | Needs the WebSocket transport (on demand). |
 | **Android / iOS (MAUI)** | ✅ Probably | Not useful | Untested. TCP to a desktop or server is the realistic use. |
-| **Unity** | Untested | Untested | IL2CPP builds have reported `NamedPipeServerStream` failures. Revisit with the 2.0 `netstandard2.0` question. |
-| **Non-.NET peers** | ✅ | ⚠️ See below | Any language can speak the wire format today, including over Unix sockets. Reference clients make it first-class (1.6). |
+| **Unity** | Untested | Untested | IL2CPP builds have reported `NamedPipeServerStream` failures. Revisit with the `netstandard2.0` question. |
+| **Non-.NET peers** | ✅ | ⚠️ See below | Any language can speak the wire format today, including over Unix sockets. Reference clients make it first-class (2.2). |
 
 **Named pipes outside Windows.** On Linux and macOS, .NET implements
 `NamedPipeServerStream`/`NamedPipeClientStream` on top of Unix domain sockets. Consequences:
@@ -126,7 +119,7 @@ How HRpc behaves on each platform today, and what the plan changes.
 - macOS limits the full socket path to 104 characters, including the temp directory, so keep
   pipe names short or use an absolute path.
 - `PipeSecurity` ACLs are Windows-only. On Unix, access is controlled by the socket file's
-  permissions, which is another reason for the `CurrentUserOnly` option.
+  permissions, which is another reason `CurrentUserOnly` is on by default.
 - Pipes are same-machine only on every OS. HRpc does not support remote Windows pipes over
   SMB, by design. Use TCP behind a trusted tunnel across machines.
 
@@ -142,7 +135,7 @@ How HRpc behaves on each platform today, and what the plan changes.
 
 ## Known gaps (not yet scheduled)
 
-- **Authentication and encryption on TCP.** None. Until `BindAddress` ships in 1.5, a TCP server
-  is reachable from the network unless a firewall blocks it. Use pipes with `CurrentUserOnly`
+- **Authentication and encryption on TCP.** None. Since 2.0 a TCP server
+  accepts this machine only by default, but any local user can still connect to it. Use pipes
   for same-machine messaging, and a trusted tunnel across machines.
 - **Replay protection.** None, and none planned at the library level.

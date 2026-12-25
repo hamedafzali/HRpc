@@ -1,11 +1,11 @@
 ﻿<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
-    <TargetFrameworks>net48;net8.0;net9.0;net10.0</TargetFrameworks>
+    <TargetFrameworks>net48;net8.0;net10.0</TargetFrameworks>
     <LangVersion>latest</LangVersion>
     <GeneratePackageOnBuild>true</GeneratePackageOnBuild>
     <Nullable>enable</Nullable>
-    <Version>1.4.2</Version>
+    <Version>2.0.0</Version>
     <Authors>Hamed Afzali</Authors>
     <Company>PixelWizards</Company>
     <Description>HRpc - Event-driven messaging framework for .NET (TCP and local Named Pipes)</Description>
@@ -16,17 +16,21 @@
     <PackageReadmeFile>README.md</PackageReadmeFile>
     <!-- Shown on nuget.org's "Release Notes" tab and in Visual Studio's package manager.
          Plain text, not Markdown. Rewrite it for every release (see docs/RELEASING.md). -->
-    <PackageReleaseNotes>1.4.2 - reliability fixes; no new API and no wire changes. Recommended for everyone on 1.4.
+    <PackageReleaseNotes>2.0.0 - safe defaults, sends that cannot hang, and a cleaned-up API. The wire format is unchanged: 2.0 and 1.x peers work together.
 
-Fixed:
-- Server.Dispose() now stops the server. The listener used to keep accepting clients and running handlers.
-- TcpServer and PipeServer keep accepting after a transient failure, such as running out of file descriptors.
-- The SendAndWaitAsync timeout and cancellation token also cover sending, so a peer that stops reading can no longer block the call.
-- A request with a null eventName is reported and skipped instead of disconnecting the client.
-- PipeServer.StartAsync throws when the pipe cannot be created.
+Check these when upgrading from 1.x:
+- TCP servers accept connections from this machine only. Set BindAddress = IPAddress.Any to accept other machines.
+- Named pipes connect the same user only. Set CurrentUserOnly = false on both sides if they run as different users, or if only one is elevated.
+- A request with no handler and no MessageReceived subscriber fails at once with RequestFailedException (code NoHandler) instead of timing out.
+- Recompile your app; some signatures and interfaces changed. Utils.Logger and the net9.0 build are gone (.NET 9 apps use the net8.0 build).
 
-Behavior changes: code that watched ErrorOccurred for pipe startup failures must now catch an exception from StartAsync, and a disposed PipeServer cannot be started again.
+New:
+- BindAddress and SendTimeout on servers, and cancellation tokens on every send.
+- await using on servers and connections (.NET 8+).
+- IConnection, IServer and IPipeServer interfaces.
+- IPv6 targets such as [::1]:9000.
 
+Upgrade guide: https://github.com/hamedafzali/HRpc/blob/main/docs/UPGRADING.md
 Full changelog: https://github.com/hamedafzali/HRpc/blob/main/CHANGELOG.md
 Samples: https://github.com/hamedafzali/HRpc/blob/main/docs/SAMPLES.md</PackageReleaseNotes>
     <!-- TODO: no PackageIcon set — no image file available yet. Once one is added

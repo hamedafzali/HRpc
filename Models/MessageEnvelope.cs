@@ -47,6 +47,12 @@ namespace HRpc.Models
     /// </summary>
     public sealed class RequestFailedException : Exception
     {
+        /// <summary>
+        /// The <see cref="Code"/> a 2.0+ server replies with when it has no handler for the
+        /// request and no MessageReceived subscriber that might deal with it.
+        /// </summary>
+        public const string NoHandlerCode = "NoHandler";
+
         /// <summary>The peer-supplied error code, or null if none was given.</summary>
         public string? Code { get; }
 
@@ -114,7 +120,7 @@ namespace HRpc.Models
 
         /// <summary>
         /// The payload, stored as a deferred-parse JSON value (<c>JsonElement</c> on
-        /// net8.0/net9.0, <c>JToken</c> on net48) rather than a flat string. This is what B3
+        /// net8.0+, <c>JToken</c> on net48) rather than a flat string. This is what B3
         /// fixes: previously a caller holding an object had to pre-serialize it into a string,
         /// and <see cref="Serialize"/> would then JSON-escape that string a second time inside
         /// the outer envelope (<c>"payload":"{\"a\":1}"</c> instead of <c>"payload":{"a":1}</c>)

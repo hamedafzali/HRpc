@@ -255,7 +255,7 @@ namespace HRpc.Tests
             V13.OnRequest(server, "Echo", msg => Task.FromResult<object?>((string)msg.GetPayloadAsString()));
             await V13.StartAsync(server, TransportType.Tcp, port.ToString());
 
-            var client = new TcpClientWrapper { KeepAlive = TimeSpan.FromSeconds(5) };
+            var client = new TcpConnection { KeepAlive = TimeSpan.FromSeconds(5) };
             await client.ConnectAsync("127.0.0.1", port);
             Assert.AreEqual("ka", (await client.SendAndWaitAsync(new EventMessage("Echo", "ka"), Wait)).GetPayloadAsString());
 
@@ -273,7 +273,7 @@ namespace HRpc.Tests
             server.InitialMessage = (dynamic)V13.EventMessage("Welcome", "v13");
             await (Task)server.StartAsync(pipeName, CancellationToken.None);
 
-            var client = new PipeClientWrapper();
+            var client = new PipeConnection();
             var got = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
             client.MessageReceived += (_, e) => got.TrySetResult(e.Message.EventName + "=" + e.Message.GetPayloadAsString());
             await client.ConnectAsync(pipeName);

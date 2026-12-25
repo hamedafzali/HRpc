@@ -33,6 +33,9 @@ namespace HRpc.Core
         private readonly ServerCore _core;
         private int _maxConcurrentRequests = 1;
         private TimeSpan? _keepAlive;
+        private IPAddress _bindAddress = IPAddress.Loopback;
+        private TimeSpan? _sendTimeout;
+        private volatile bool _disposed;
 
         public event EventHandler<ConnectionEventArgs>? ClientConnected;
         public event EventHandler<ConnectionEventArgs>? ClientDisconnected;
@@ -88,6 +91,38 @@ namespace HRpc.Core
         }
 
         /// <summary>
+        /// The local address to listen on. The default, <see cref="IPAddress.Loopback"/>, accepts
+        /// connections from this machine only. <see cref="IPAddress.Any"/>, the default before
+        /// 2.0, also accepts them from other machines on every IPv4 network interface; HRpc has
+        /// no authentication or encryption, so only use it on a network you trust. An address this machine doesn't have makes <see cref="StartAsync"/> throw a
+        /// <see cref="SocketException"/>. Takes effect on the next <see cref="StartAsync"/>.
+        /// </summary>
+        public IPAddress BindAddress
+        {
+            get => _bindAddress;
+            set => _bindAddress = value ?? throw new ArgumentNullException(nameof(value));
+        }
+
+        /// <summary>
+        /// The longest one message may take to be written to a client, or null (the default) for
+        /// no limit. Without it, a client that stops reading can block <see cref="SendAsync"/>,
+        /// <see cref="BroadcastAsync"/> and its own replies indefinitely. A client that takes
+        /// longer is disconnected, because it may have received part of a message, and
+        /// <see cref="ErrorOccurred"/> fires with a <see cref="TimeoutException"/>. Allow enough
+        /// time for your largest message on your slowest link. Applies to connections accepted
+        /// after this is set.
+        /// </summary>
+        public TimeSpan? SendTimeout
+        {
+            get => _sendTimeout;
+            set
+            {
+                ServerCore.ValidateSendTimeout(value);
+                _sendTimeout = value;
+            }
+        }
+
+        /// <summary>
         /// Ids of the clients connected right now, as passed in
         /// <see cref="ConnectionEventArgs.ClientId"/> and <see cref="MessageReceivedEventArgs.ClientId"/>.
         /// </summary>
@@ -96,20 +131,24 @@ namespace HRpc.Core
         /// <summary>
         /// Pushes <paramref name="message"/> to one client as an ordinary event, which any client
         /// version receives through MessageReceived. Throws <see cref="InvalidOperationException"/>
-        /// if no client with that id is connected.
+        /// if no client with that id is connected, and <see cref="TimeoutException"/> if it does
+        /// not read the message within <see cref="SendTimeout"/>. Cancelling stops the wait; the
+        /// client still receives the message if writing it had already started.
         /// </summary>
-        public Task SendAsync(string clientId, IEventMessage message)
+        public Task SendAsync(string clientId, IEventMessage message, CancellationToken cancellationToken = default)
         {
-            return _core.SendAsync(clientId, message);
+            return _core.SendAsync(clientId, message, cancellationToken);
         }
 
         /// <summary>
         /// Pushes <paramref name="message"/> to every connected client and returns how many it
-        /// reached. A client that disconnects during the broadcast is skipped, not reported.
+        /// reached. A client that disconnects during the broadcast, or exceeds
+        /// <see cref="SendTimeout"/>, is skipped. The slowest client decides how long this takes.
+        /// Cancelling stops the wait, but clients may already have received the message.
         /// </summary>
-        public Task<int> BroadcastAsync(IEventMessage message)
+        public Task<int> BroadcastAsync(IEventMessage message, CancellationToken cancellationToken = default)
         {
-            return _core.BroadcastAsync(message);
+            return _core.BroadcastAsync(message, cancellationToken);
         }
 
         /// <summary>
@@ -120,9 +159,10 @@ namespace HRpc.Core
         /// envelope's payload; a thrown exception is translated into an "errorResponse" envelope
         /// instead of propagating to <see cref="ErrorOccurred"/> or killing the connection.
         /// Registering again for the same <paramref name="eventName"/> replaces the previous
-        /// handler. A "request" envelope for an eventName with no registered handler falls
-        /// through to <see cref="MessageReceived"/> like any other message, so this is purely
-        /// additive to the existing pub/sub surface.
+        /// handler. A "request" envelope for an eventName with no registered handler goes to
+        /// <see cref="MessageReceived"/> like any other message. If nobody subscribes to that
+        /// either, the caller gets an "errorResponse" with code
+        /// <see cref="RequestFailedException.NoHandlerCode"/> right away.
         /// </summary>
         public void OnRequest(string eventName, Func<IEventMessage, Task<object?>> handler)
         {
@@ -139,6 +179,9 @@ namespace HRpc.Core
         {
             _core.OnRequest(eventName, handler);
         }
+
+        // See ServerCore.HasMessageSubscribers.
+        internal void SetMessageSubscriberCheck(Func<bool> check) => _core.HasMessageSubscribers = check;
 
         /// <summary>
         /// Raises <see cref="ErrorOccurred"/>, guarding each subscriber individually (see
@@ -171,12 +214,17 @@ namespace HRpc.Core
         /// </summary>
         public Task StartAsync(int port, CancellationToken cancellationToken = default)
         {
+            if (_disposed)
+            {
+                throw new ObjectDisposedException(nameof(TcpServer));
+            }
+
             if (_running)
             {
                 throw new InvalidOperationException("Server is already running.");
             }
 
-            _listener = new TcpListener(IPAddress.Any, port);
+            _listener = new TcpListener(_bindAddress, port);
             _listener.Start();
             _running = true;
             _serverCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
@@ -192,7 +240,7 @@ namespace HRpc.Core
             // pending accept never observes serverToken becoming cancelled on its own. Stop()
             // disposes the listener socket, unblocking the pending accept as an
             // ObjectDisposedException, which the catch below treats as clean shutdown since
-            // serverToken.IsCancellationRequested is true. On net8.0/net9.0 this is redundant
+            // serverToken.IsCancellationRequested is true. On net8.0+ this is redundant
             // with AcceptTcpClientAsync's native cancellation support but harmless.
             using var cancellationRegistration = serverToken.Register(() =>
             {
@@ -274,9 +322,9 @@ namespace HRpc.Core
             }
             catch (Exception) when (!_running || serverToken.IsCancellationRequested)
             {
-                // TcpListener.Stop() (called from StopAsync and Abort) disposes the underlying socket while
+                // TcpListener.Stop() (called from StopAsync and Dispose) disposes the underlying socket while
                 // an AcceptTcpClientAsync is pending. On net48 that has no overload accepting a
-                // CancellationToken, and after Abort on any framework, the pending accept fails
+                // CancellationToken, and after Dispose on any framework, the pending accept fails
                 // with ObjectDisposedException or SocketException rather than cancellation. Only
                 // swallow it when we know shutdown was requested by us; otherwise fall through
                 // and report it, since it may be a genuine, unrelated failure.
@@ -304,7 +352,7 @@ namespace HRpc.Core
                 await using var stream = client.GetStream();
 #endif
                 await _core.RunClientAsync(stream, endPoint?.Address.ToString() ?? string.Empty, endPoint?.Port ?? 0,
-                    MaxMessageSizeBytes, _maxConcurrentRequests, null, cancellationToken).ConfigureAwait(false);
+                    MaxMessageSizeBytes, _maxConcurrentRequests, _sendTimeout, null, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -347,13 +395,14 @@ namespace HRpc.Core
         }
 
         /// <summary>
-        /// Stops the server for an owner that cannot await <see cref="StopAsync"/>, such as
-        /// <see cref="Server.Dispose"/>. The port is released before this returns. Cancelling
-        /// handlers and disconnecting clients happens in the background, so this never waits on
-        /// user code and is safe to call from inside a handler.
+        /// Stops the server without waiting; it cannot be started again. The port is released
+        /// before this returns. Cancelling handlers and disconnecting clients happens in the
+        /// background, so this never waits on user code and is safe to call from inside a
+        /// handler. Use <see cref="StopAsync"/> to wait for a clean stop.
         /// </summary>
-        internal void Abort()
+        public void Dispose()
         {
+            _disposed = true;
             _running = false;
 
             try
@@ -398,5 +447,18 @@ namespace HRpc.Core
                 }
             });
         }
+
+#if !NETFRAMEWORK
+        /// <summary>
+        /// Stops the server and waits for it, like <see cref="StopAsync"/>, then disposes it.
+        /// Running handlers are waited for, so don't call this from inside one.
+        /// </summary>
+        public async ValueTask DisposeAsync()
+        {
+            await StopAsync().ConfigureAwait(false);
+            Dispose();
+            GC.SuppressFinalize(this);
+        }
+#endif
     }
 }

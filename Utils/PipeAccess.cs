@@ -11,7 +11,9 @@ namespace HRpc.Utils
     /// Creates pipe streams, optionally restricted to the current user. On net8.0+ this is
     /// <see cref="PipeOptions"/>.CurrentUserOnly. net48 has no such flag, so the server gets an
     /// ACL that only grants the current user and the client checks the pipe's owner, which is
-    /// what CurrentUserOnly does on Windows in modern .NET.
+    /// what CurrentUserOnly does on Windows in modern .NET. Like there, "current user" is the
+    /// token's owner, which is the Administrators group in an elevated process, so that net48
+    /// and net8.0+ peers accept each other.
     /// </summary>
     internal static class PipeAccess
     {
@@ -22,8 +24,8 @@ namespace HRpc.Utils
             {
                 using var identity = WindowsIdentity.GetCurrent();
                 var security = new PipeSecurity();
-                security.AddAccessRule(new PipeAccessRule(identity.User, PipeAccessRights.FullControl, AccessControlType.Allow));
-                security.SetOwner(identity.User);
+                security.AddAccessRule(new PipeAccessRule(identity.Owner, PipeAccessRights.FullControl, AccessControlType.Allow));
+                security.SetOwner(identity.Owner);
                 return new NamedPipeServerStream(
                     pipeName,
                     PipeDirection.InOut,
@@ -71,7 +73,8 @@ namespace HRpc.Utils
 
             using var identity = WindowsIdentity.GetCurrent();
             var owner = client.GetAccessControl().GetOwner(typeof(SecurityIdentifier));
-            if (owner == null || !owner.Equals(identity.User))
+            // The user itself is what a 1.4 net48 server running elevated sets.
+            if (owner == null || !(owner.Equals(identity.Owner) || owner.Equals(identity.User)))
             {
                 throw new UnauthorizedAccessException("The pipe server is not owned by the current user.");
             }

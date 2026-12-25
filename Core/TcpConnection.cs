@@ -20,7 +20,7 @@ namespace HRpc.Core
         // racing CloseAsync's own teardown of _client), the underlying Socket may already be
         // disposed, and Socket.RemoteEndPoint throws ObjectDisposedException on a disposed
         // socket on every target framework. See CHANGELOG for why this is a real race on
-        // net8.0/net9.0 too, not just a net48 quirk.
+        // net8.0+ too, not just a net48 quirk.
         private IPEndPoint? _remoteEndPoint;
 
         private readonly ConnectionCore _core;
@@ -70,12 +70,16 @@ namespace HRpc.Core
 
             try
             {
-                _client = new TcpClient();
 #if NETFRAMEWORK
+                // The parameterless constructor is IPv4-only here, but dual-mode on net8.0+.
+                _client = IPAddress.TryParse(host, out var address) && address.AddressFamily == AddressFamily.InterNetworkV6
+                    ? new TcpClient(AddressFamily.InterNetworkV6)
+                    : new TcpClient();
+
                 // Task.FromCanceled + await, not ThrowIfCancellationRequested: the latter
                 // throws a bare OperationCanceledException, but a canceled Task always
                 // completes its awaiter with TaskCanceledException specifically — the same
-                // type net8.0/net9.0 callers observe from the CancellationToken-aware
+                // type net8.0+ callers observe from the CancellationToken-aware
                 // ConnectAsync overload below. Keeping the exception type consistent across
                 // targets matters to callers that catch TaskCanceledException specifically.
                 if (cancellationToken.IsCancellationRequested)
@@ -85,6 +89,7 @@ namespace HRpc.Core
 
                 await _client.ConnectAsync(host, port);
 #else
+                _client = new TcpClient();
                 await _client.ConnectAsync(host, port, cancellationToken);
 #endif
                 if (_keepAlive.HasValue)
@@ -104,9 +109,13 @@ namespace HRpc.Core
             }
         }
 
-        public Task SendAsync(IEventMessage message)
+        /// <summary>
+        /// Sends an event without waiting for a reply. Cancelling stops the wait; the message is
+        /// still delivered if writing it had already started.
+        /// </summary>
+        public Task SendAsync(IEventMessage message, CancellationToken cancellationToken = default)
         {
-            return _core.SendAsync(message);
+            return _core.SendAsync(message, cancellationToken);
         }
 
         /// <summary>
@@ -151,5 +160,29 @@ namespace HRpc.Core
             _core.Dispose();
             _client.Dispose();
         }
+
+#if !NETFRAMEWORK
+        /// <summary>
+        /// Closes the connection, like <see cref="CloseAsync"/>, then disposes it. Don't call this
+        /// from inside a <see cref="MessageReceived"/> handler, which it would wait for.
+        /// </summary>
+        public async ValueTask DisposeAsync()
+        {
+            if (_core.WasStarted)
+            {
+                try
+                {
+                    await CloseAsync().ConfigureAwait(false);
+                }
+                catch (Exception)
+                {
+                    // Already reported through ErrorOccurred.
+                }
+            }
+
+            Dispose();
+            GC.SuppressFinalize(this);
+        }
+#endif
     }
 }

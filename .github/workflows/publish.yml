@@ -43,8 +43,8 @@ on:
 jobs:
   # Re-run the full build+test matrix on the tagged commit before publishing anything --
   # a tag alone proves nothing about the commit's state. ci.yml is a reusable workflow
-  # (workflow_call), so this literally reruns the same net48-Windows / net8.0+net9.0-Linux
-  # jobs used for ordinary pushes and PRs.
+  # (workflow_call), so this literally reruns the same jobs used
+  # for ordinary pushes and PRs.
   test:
     uses: ./.github/workflows/ci.yml
 
@@ -154,7 +154,7 @@ jobs:
           echo "$VERSIONS_JSON" | python3 /tmp/version_guard.py "$VERSION"
 
       - name: Build
-        # A bare `dotnet pack` on this multi-targeted (net48;net8.0;net9.0) project
+        # A bare `dotnet pack` on this multi-targeted (net48;net8.0;net10.0) project
         # unreliably skips building one or more TFMs before packing -- reproduced locally
         # and in CI as NU5026 ("...bin/Release/net48/HRpc.dll...not found on disk"),
         # deterministically, even though `dotnet pack` is documented to build implicitly.

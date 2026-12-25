@@ -8,7 +8,7 @@ namespace HRpc.Core
 {
     public class EventDispatcher
     {
-        public IDisposable Subscribe(ITcpConnection connection, string eventName, Action<IEventMessage> handler)
+        public IDisposable Subscribe(IConnection connection, string eventName, Action<IEventMessage> handler)
         {
             EventHandler<MessageReceivedEventArgs> eventHandler = (s, e) =>
             {
@@ -22,7 +22,7 @@ namespace HRpc.Core
             return new Subscription(() => connection.MessageReceived -= eventHandler);
         }
 
-        public async Task Emit(ITcpConnection connection, IEventMessage message)
+        public async Task Emit(IConnection connection, IEventMessage message)
         {
             await connection.SendAsync(message);
         }

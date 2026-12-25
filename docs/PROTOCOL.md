@@ -41,6 +41,14 @@ buffered before rejection.
   resynchronized on the next newline — a peer that can't stay under the limit is
   considered untrustworthy for the rest of that connection, not just for one message.
 
+### Partly written lines
+
+A line that has been started must be finished: stopping part-way would make the peer read the
+next message as the rest of this one. A cancelled send that is already being written therefore
+completes in the background, and one still queued is never written. When a server's
+`SendTimeout` (v2.0.0+) expires part-way through a line, the server closes that connection, so
+a client may see a final, unterminated line before the end of the stream. Discard it.
+
 ## Error handling on receive
 
 Not every failure while receiving is equally severe, and HRpc does not treat them all the
@@ -75,7 +83,7 @@ Implementation notes:
   call only. The recoverable path is an *allow-list*, not a catch-all: `Utils.
   ReceiveLoopErrors.IsRecoverableParseFailure` matches only `FormatException` (thrown by
   `Deserialize` itself when the JSON parses to `null`) and the active serializer's own
-  parse-failure type (`System.Text.Json.JsonException` on net8.0/net9.0,
+  parse-failure type (`System.Text.Json.JsonException` on net8.0+,
   `Newtonsoft.Json.JsonException` on net48). Everything else — including
   `UnsupportedProtocolVersionException`, an `OperationCanceledException` surfacing from
   inside that same try, and anything that isn't a genuine parse failure at all (an
@@ -158,7 +166,7 @@ payload, inflated message size (every `"` became `\"`), and gave the receiving e
 access without a second manual parse.
 
 As of B3, `MessageEnvelope.PayloadValue` stores the payload as a deferred-parse JSON value —
-`System.Text.Json.JsonElement` on net8.0/net9.0, `Newtonsoft.Json.Linq.JToken` on net48 —
+`System.Text.Json.JsonElement` on net8.0+, `Newtonsoft.Json.Linq.JToken` on net48 —
 instead of a flat `string`. A payload that is itself an object or array is now written as a
 *nested JSON value* on the wire, not a re-escaped string:
 
@@ -288,7 +296,8 @@ payload surface at all.
   [Unknown fields are ignored](#unknown-fields-are-ignored)).
 - **`error`** (`MessageEnvelope.Error`, `MessageError?`) — present only on `errorResponse`
   envelopes. `code` is the throwing handler's exception type name (`ex.GetType().Name`), and
-  `message` is `ex.Message`. On the client, `SendAndWaitAsync` surfaces this as a thrown
+  `message` is `ex.Message`. Since v2.0.0 a server also sends `code: "NoHandler"` for a request
+  nothing listens for. On the client, `SendAndWaitAsync` surfaces this as a thrown
   `RequestFailedException` with matching `Code`/`Message` properties.
 
 #### Server: registering a handler
@@ -300,7 +309,9 @@ an `async Func<IEventMessage, Task<object?>>` for one `eventName`. When an incom
 invoked and its return value becomes the `response` envelope's payload — written directly back on
 that same client's connection, never broadcast. A `request`-typed envelope for an `eventName`
 with **no** registered handler falls through to `MessageReceived` exactly like any other message;
-request/response is additive to the pub/sub surface, not a replacement for it. A handler that
+request/response is additive to the pub/sub surface, not a replacement for it. Since v2.0.0, if
+`MessageReceived` has no subscriber either, nothing could ever answer, so the server replies with
+an `errorResponse` whose `code` is `NoHandler` instead of leaving the caller to time out. A handler that
 throws does not propagate to `ErrorOccurred` or close the connection — it is translated into an
 `errorResponse` envelope instead, consistent with the "one bad message shouldn't kill the
 connection" philosophy in [Error handling on receive](#error-handling-on-receive) above.
@@ -499,12 +510,12 @@ All three constants are defined once, on
 
 ## Serializer parity (STJ / Newtonsoft)
 
-`MessageEnvelope` is serialized with `System.Text.Json` on net8.0/net9.0 and with
+`MessageEnvelope` is serialized with `System.Text.Json` on net8.0+ and with
 `Newtonsoft.Json` on net48 (`#if NETFRAMEWORK`). Every envelope field carries an explicit
 `[JsonPropertyName]` (STJ) / `[JsonProperty]` (Newtonsoft) attribute pair with the same
 literal name, so both serializers produce and accept byte-identical JSON for the same
-values. As of D1, `HRpc.Tests` multi-targets net48;net8.0;net9.0 and CI runs the full
-suite on both a Windows runner (net48/Newtonsoft) and a Linux runner (net8.0/net9.0/STJ),
+values. As of D1, `HRpc.Tests` multi-targets net48 and modern .NET, and CI runs the full
+suite on both (net48/Newtonsoft on Windows, net8.0+/STJ on Windows, Linux and macOS),
 so this is verified directly by the same test source running against both serializers
 (see `Tests/UnitTests.cs`, the `MessageEnvelope_*` tests) — not simulated via a
 hand-written fixture standing in for a serializer the test host couldn't run. Must be

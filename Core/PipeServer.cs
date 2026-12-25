@@ -12,7 +12,7 @@ using ErrorEventArgs = HRpc.Events.ErrorEventArgs;
 
 namespace HRpc.Core
 {
-    public class PipeServer : ITcpServer, IDisposable
+    public class PipeServer : IPipeServer
     {
         private readonly ConcurrentDictionary<NamedPipeServerStream, Task> _clientTasks = new ConcurrentDictionary<NamedPipeServerStream, Task>();
         private CancellationTokenSource? _serverCts;
@@ -30,6 +30,7 @@ namespace HRpc.Core
         // Request handlers, connected clients and push. See ServerCore.
         private readonly ServerCore _core;
         private int _maxConcurrentRequests = 1;
+        private TimeSpan? _sendTimeout;
 
         public event EventHandler<ConnectionEventArgs>? ClientConnected;
         public event EventHandler<ConnectionEventArgs>? ClientDisconnected;
@@ -68,26 +69,42 @@ namespace HRpc.Core
         }
 
         /// <summary>
-        /// Only accept clients running as the current user. Off by default, so any local user can
-        /// connect, as in 1.3. On net8.0+ this is <see cref="PipeOptions"/>.CurrentUserOnly; on
-        /// net48 the pipe gets an ACL granting only the current user. Takes effect on the next
+        /// Only accept clients running as the current user. On by default since 2.0; set it to
+        /// false on both sides to talk to processes of other users. On Windows this also keeps
+        /// elevated and non-elevated processes of the same user apart. On net8.0+ this is
+        /// <see cref="PipeOptions"/>.CurrentUserOnly; on net48 the pipe gets an ACL to the same
+        /// effect. Takes effect on the next
         /// <see cref="StartAsync(string, CancellationToken)"/>.
         /// </summary>
-        public bool CurrentUserOnly { get; set; }
+        public bool CurrentUserOnly { get; set; } = true;
+
+        /// <summary>
+        /// The longest one message may take to be written to a client before the client is
+        /// disconnected, or null (the default) for no limit. See <see cref="TcpServer.SendTimeout"/>.
+        /// </summary>
+        public TimeSpan? SendTimeout
+        {
+            get => _sendTimeout;
+            set
+            {
+                ServerCore.ValidateSendTimeout(value);
+                _sendTimeout = value;
+            }
+        }
 
         /// <summary>Ids of the clients connected right now. See <see cref="TcpServer.ConnectedClients"/>.</summary>
         public IReadOnlyCollection<string> ConnectedClients => _core.ConnectedClients;
 
         /// <summary>Pushes an event to one client. See <see cref="TcpServer.SendAsync"/>.</summary>
-        public Task SendAsync(string clientId, IEventMessage message)
+        public Task SendAsync(string clientId, IEventMessage message, CancellationToken cancellationToken = default)
         {
-            return _core.SendAsync(clientId, message);
+            return _core.SendAsync(clientId, message, cancellationToken);
         }
 
         /// <summary>Pushes an event to every connected client. See <see cref="TcpServer.BroadcastAsync"/>.</summary>
-        public Task<int> BroadcastAsync(IEventMessage message)
+        public Task<int> BroadcastAsync(IEventMessage message, CancellationToken cancellationToken = default)
         {
-            return _core.BroadcastAsync(message);
+            return _core.BroadcastAsync(message, cancellationToken);
         }
 
         /// <summary>
@@ -109,6 +126,9 @@ namespace HRpc.Core
             _core.OnRequest(eventName, handler);
         }
 
+        // See ServerCore.HasMessageSubscribers.
+        internal void SetMessageSubscriberCheck(Func<bool> check) => _core.HasMessageSubscribers = check;
+
         /// <summary>
         /// Raises <see cref="ErrorOccurred"/>, guarding each subscriber individually (see
         /// <see cref="SafeInvoke"/>) so a throwing subscriber can't affect the server any more
@@ -125,12 +145,6 @@ namespace HRpc.Core
                 System.Diagnostics.Trace.WriteLine(
                     $"[HRpc] ErrorOccurred subscriber threw and was swallowed: {subscriberEx}");
             });
-        }
-
-        public Task StartAsync(int port, CancellationToken cancellationToken = default)
-        {
-            return Task.FromException(new NotSupportedException(
-                "PipeServer does not support port-based StartAsync. Use StartAsync(pipeName, cancellationToken)."));
         }
 
         /// <summary>
@@ -297,7 +311,7 @@ namespace HRpc.Core
             try
             {
                 await _core.RunClientAsync(stream, _pipeName, 0, MaxMessageSizeBytes, _maxConcurrentRequests,
-                    InitialMessage, cancellationToken).ConfigureAwait(false);
+                    _sendTimeout, InitialMessage, cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex)
             {
@@ -418,5 +432,18 @@ namespace HRpc.Core
                 }
             });
         }
+
+#if !NETFRAMEWORK
+        /// <summary>
+        /// Stops the server and waits for it, like <see cref="StopAsync"/>, then disposes it.
+        /// Running handlers are waited for, so don't call this from inside one.
+        /// </summary>
+        public async ValueTask DisposeAsync()
+        {
+            await StopAsync().ConfigureAwait(false);
+            Dispose();
+            GC.SuppressFinalize(this);
+        }
+#endif
     }
 }

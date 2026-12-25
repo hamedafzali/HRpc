@@ -32,6 +32,12 @@ namespace HRpc.Core
         private readonly ConcurrentDictionary<string, MessageSession> _clients =
             new ConcurrentDictionary<string, MessageSession>();
 
+        /// <summary>
+        /// Whether anyone listens to MessageReceived. The <see cref="Server"/> facade always
+        /// subscribes to its transport, so it replaces this with its own check.
+        /// </summary>
+        public Func<bool> HasMessageSubscribers { get; set; }
+
         public ServerCore(
             object owner,
             Func<EventHandler<ConnectionEventArgs>?> clientConnected,
@@ -44,6 +50,7 @@ namespace HRpc.Core
             _clientDisconnected = clientDisconnected;
             _messageReceived = messageReceived;
             _raiseError = raiseError;
+            HasMessageSubscribers = () => _messageReceived() != null;
         }
 
         public IReadOnlyCollection<string> ConnectedClients => _clients.Keys.ToArray();
@@ -53,6 +60,15 @@ namespace HRpc.Core
             if (value < 1)
             {
                 throw new ArgumentOutOfRangeException(nameof(value), "MaxConcurrentRequests must be at least 1.");
+            }
+        }
+
+        public static void ValidateSendTimeout(TimeSpan? value)
+        {
+            if (value.HasValue && (value.Value <= TimeSpan.Zero || value.Value.TotalMilliseconds > int.MaxValue))
+            {
+                throw new ArgumentOutOfRangeException(nameof(value),
+                    "SendTimeout must be positive and at most about 24 days, or null for no limit.");
             }
         }
 
@@ -87,11 +103,12 @@ namespace HRpc.Core
         /// raises ClientDisconnected. Never throws; the caller disposes the stream afterwards.
         /// </summary>
         public async Task RunClientAsync(Stream stream, string remoteAddress, int remotePort, int maxMessageSizeBytes,
-            int maxConcurrentRequests, IEventMessage? initialMessage, CancellationToken cancellationToken)
+            int maxConcurrentRequests, TimeSpan? sendTimeout, IEventMessage? initialMessage, CancellationToken cancellationToken)
         {
             var clientId = Guid.NewGuid().ToString("N");
             var session = MessageSession.ForServer(stream, maxMessageSizeBytes, clientId,
-                envelope => RaiseMessage(envelope, clientId), _raiseError, ResolveHandler, maxConcurrentRequests);
+                envelope => RaiseMessage(envelope, clientId), _raiseError, ResolveHandler,
+                () => HasMessageSubscribers(), maxConcurrentRequests, sendTimeout);
 
             // Registered before ClientConnected so a subscriber can push to the new client.
             _clients[clientId] = session;
@@ -114,6 +131,10 @@ namespace HRpc.Core
             {
                 // Expected during shutdown.
             }
+            catch (Exception) when (session.IsAborted)
+            {
+                // The initial message timed out, which was already reported.
+            }
             catch (Exception ex)
             {
                 _raiseError("Error in HandleClientAsync", ex);
@@ -133,7 +154,7 @@ namespace HRpc.Core
             }
         }
 
-        public async Task SendAsync(string clientId, IEventMessage message)
+        public async Task SendAsync(string clientId, IEventMessage message, CancellationToken cancellationToken)
         {
             if (clientId == null)
             {
@@ -152,7 +173,7 @@ namespace HRpc.Core
 
             try
             {
-                await session.WriteAsync(new MessageEnvelope(message.EventName, message.PayloadValue)).ConfigureAwait(false);
+                await session.SendAsync(new MessageEnvelope(message.EventName, message.PayloadValue), cancellationToken).ConfigureAwait(false);
             }
             catch (Exception ex) when (ex is IOException || ex is ObjectDisposedException)
             {
@@ -160,7 +181,7 @@ namespace HRpc.Core
             }
         }
 
-        public async Task<int> BroadcastAsync(IEventMessage message)
+        public async Task<int> BroadcastAsync(IEventMessage message, CancellationToken cancellationToken)
         {
             if (message == null)
             {
@@ -173,8 +194,12 @@ namespace HRpc.Core
                 try
                 {
                     // One envelope per client: Serialize() is cheap next to the write itself.
-                    await session.WriteAsync(new MessageEnvelope(message.EventName, message.PayloadValue)).ConfigureAwait(false);
+                    await session.SendAsync(new MessageEnvelope(message.EventName, message.PayloadValue), cancellationToken).ConfigureAwait(false);
                     return 1;
+                }
+                catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+                {
+                    throw;
                 }
                 catch (Exception)
                 {

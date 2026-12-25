@@ -14,9 +14,10 @@ dotnet add package HRpc
 ## Supported Frameworks
 
 - `net48`
-- `net8.0`
-- `net9.0`
-- `net10.0`
+- `net8.0` (also used by .NET 9 apps)
+- `net10.0` (also used by .NET 11 apps)
+
+Upgrading from 1.x? See [Upgrading to 2.0](https://github.com/hamedafzali/HRpc/blob/main/docs/UPGRADING.md). 2.0 and 1.x peers work together.
 
 ## Message Format
 
@@ -51,7 +52,7 @@ HRpc provides unified `Connection` and `Server` classes for both TCP and Named P
 
 ### Transport Types
 
-- `TransportType.Tcp`: TCP/IP networking
+- `TransportType.Tcp`: TCP/IP networking. The target is `host:port`, or `[address]:port` for IPv6, such as `[::1]:9000`.
 - `TransportType.Pipe`: Local Named Pipes (same machine)
 
 ## Quick Start (Client)
@@ -194,7 +195,7 @@ Console.WriteLine(response.GetPayload<int>()); // 5
 await client.CloseAsync();
 ```
 
-If the handler throws, `SendAndWaitAsync` throws `RequestFailedException` (with `Code`/`Message` from the handler's exception) on the client. If no matching response arrives within the timeout, it throws `TimeoutException`. If the connection drops while a call is pending, it throws `InvalidOperationException`. `OnRequest` can be called before or after `StartAsync`. An `eventName` with no registered handler falls through to `MessageReceived` as usual -- this is purely additive to the existing pub/sub API.
+If the handler throws, `SendAndWaitAsync` throws `RequestFailedException` (with `Code`/`Message` from the handler's exception) on the client. If no matching response arrives within the timeout, it throws `TimeoutException`. If the connection drops while a call is pending, it throws `InvalidOperationException`. `OnRequest` can be called before or after `StartAsync`. An `eventName` with no registered handler falls through to `MessageReceived` as usual. If nothing subscribes to that either, the call fails at once with `RequestFailedException` and `Code` set to `RequestFailedException.NoHandlerCode`.
 
 ### Cancelling requests
 
@@ -230,6 +231,16 @@ IReadOnlyCollection<string> ids = server.ConnectedClients;
 
 Pushed messages arrive on the client as ordinary `MessageReceived` events, so clients on any version, including 1.3, receive them. `SendAsync` throws `InvalidOperationException` if the client is unknown or has disconnected. `BroadcastAsync` skips clients that fail and returns how many it reached.
 
+A client that stops reading eventually blocks sends to it, and so any broadcast. Set `SendTimeout` to disconnect a client that takes longer than that to accept one message:
+
+```csharp
+var server = new Server { TransportType = TransportType.Tcp, SendTimeout = TimeSpan.FromSeconds(10) };
+```
+
+There is no limit by default, because the right value depends on your largest message and slowest client. `SendAsync` to a client that is dropped this way throws `TimeoutException`; `BroadcastAsync` skips it.
+
+Every `SendAsync` and `BroadcastAsync`, on servers and connections, also takes a `CancellationToken`. Cancelling ends your wait. A message still queued is not sent; one already being written is finished in the background.
+
 ### Concurrent requests
 
 By default a server handles each client's messages one at a time, in order, as in 1.3. To let one client's slow requests run side by side, raise `MaxConcurrentRequests`:
@@ -240,20 +251,50 @@ var server = new Server { TransportType = TransportType.Tcp, MaxConcurrentReques
 
 It is a per-client limit. Events are still delivered in order but no longer wait for running handlers, and replies come back as handlers finish. `SendAndWaitAsync` matches them by id, so callers are unaffected.
 
-### Detecting dead peers and restricting pipes
+### Choosing who can connect
+
+By default a TCP server accepts connections from this machine only, and named pipes connect processes of the same user only.
+
+To accept TCP connections from other machines, set `BindAddress` (in `System.Net`):
+
+```csharp
+var server = new Server { TransportType = TransportType.Tcp, BindAddress = IPAddress.Any }; // every IPv4 interface
+```
+
+There is no authentication or encryption, so anyone who can reach the port can call your handlers. To serve one network only, use this machine's address on that network; `StartAsync` throws `SocketException` if the machine doesn't have it. The default, `IPAddress.Loopback`, is `127.0.0.1`; use `IPAddress.IPv6Loopback` for `[::1]`.
+
+To connect processes of different users over a pipe, such as a desktop app and a Windows service, turn `CurrentUserOnly` off on **both** sides:
+
+```csharp
+var pipeServer = new Server { TransportType = TransportType.Pipe, CurrentUserOnly = false };
+var pipeClient = new Connection { TransportType = TransportType.Pipe, CurrentUserOnly = false };
+```
+
+On Windows, an elevated ("Run as administrator") process and a normal one count as different users. Turning the option off only removes HRpc's check: the operating system's default permissions on the pipe still apply, and may still refuse another user.
+
+### Detecting dead peers
 
 ```csharp
 // TCP keepalive: detect a peer that vanished without closing (cable pulled, VM paused).
 var client = new Connection { TransportType = TransportType.Tcp, KeepAlive = TimeSpan.FromSeconds(30) };
 var server = new Server { TransportType = TransportType.Tcp, KeepAlive = TimeSpan.FromSeconds(30) };
-
-// Named pipes: only processes running as the current user may connect (server),
-// and only a server running as the current user is accepted (client).
-var pipeServer = new Server { TransportType = TransportType.Pipe, CurrentUserOnly = true };
-var pipeClient = new Connection { TransportType = TransportType.Pipe, CurrentUserOnly = true };
 ```
 
-Both are off by default and change nothing on the wire, so they work with peers on any version. With `KeepAlive` set, a dead peer is detected about that long plus a few seconds after traffic stops, and the connection then closes and raises `Disconnected` or `ClientDisconnected`.
+It is off by default and changes nothing on the wire, so it works with peers on any version. A dead peer is detected about that long plus a few seconds after traffic stops, and the connection then closes and raises `Disconnected` or `ClientDisconnected`.
+
+### Shutting down
+
+On .NET 8 and newer, `await using` closes a connection, or stops a server and waits for its running handlers:
+
+```csharp
+await using var server = new Server { TransportType = TransportType.Pipe };
+```
+
+On .NET Framework, call `StopAsync()` or `CloseAsync()`. Plain `Dispose()` stops a server without waiting for running handlers.
+
+### Interfaces for testing and injection
+
+`Server` implements `IServer` and `Connection` implements `IConnection`. They cover events, sending, requests and closing, but not starting or connecting, whose arguments depend on the transport. `ITcpServer`, `IPipeServer`, `ITcpConnection` and `IPipeConnection` add those.
 
 ### EventDispatcher for pub/sub patterns
 
@@ -369,17 +410,17 @@ await client.CloseAsync();
 - A throwing `MessageReceived` subscriber doesn't disconnect the connection or block other subscribers.
 - `IsConnected` reflects tracked connection state, not a raw socket check.
 - A server handles each client's messages in arrival order. With the default `MaxConcurrentRequests = 1`, it finishes each request handler before reading on.
-- A 1.4 client and a 1.3 server, or the reverse, work together. New features that need both sides (request cancellation) turn themselves off against a 1.3 peer.
+- 2.0, 1.4 and 1.3 peers work together in any combination. Request cancellation, which needs both sides, turns itself off against a 1.3 peer.
 - `EventDispatcher.Subscribe(...)` returns `IDisposable`; dispose it to unsubscribe.
 - On Windows, a pipe `ConnectAsync` holds a thread-pool thread while it waits for the server. Opening dozens of pipe connections at once from one process can briefly starve the pool; connect them in smaller batches or raise `ThreadPool.SetMinThreads`.
 - The `SendAndWaitAsync` timeout and cancellation token cover sending as well as waiting. If the peer has stopped reading, the call still ends on time, but a message already partly written finishes in the background and later sends queue behind it.
-- `Dispose()` on a server stops it without waiting for running handlers. Use `StopAsync()` to wait for them.
+- A disposed server cannot be started again. A stopped one can.
 - On Linux and macOS a pipe is a Unix domain socket. A plain name such as `my-pipe` lives at `<temp dir>/CoreFxPipe_my-pipe`, where the temp directory is `$TMPDIR` or `/tmp`. An absolute path such as `/tmp/my-app.sock` is used as given, which is easiest when the other side isn't .NET. Keep it short: macOS allows about 104 characters for the whole path.
-- There is no built-in authentication or encryption. For internet-facing use, run behind TLS and an authentication boundary.
+- There is no built-in authentication or encryption. A TCP server is reachable from this machine only unless you set `BindAddress`. For internet-facing use, run behind TLS and an authentication boundary.
 
 ## Building from source
 
-You need the .NET 10 SDK or newer, because the library also targets `net10.0`. Running the tests for `net8.0` and `net9.0` needs those runtimes too, and the `net48` tests only run on Windows.
+You need the .NET 10 SDK or newer, because the library also targets `net10.0`. Running the tests for `net8.0` needs that runtime too, and the `net48` tests only run on Windows.
 
 ```bash
 dotnet build HRpc.csproj -c Release
@@ -391,6 +432,7 @@ dotnet test Tests/HRpc.Tests.csproj -f net10.0
 | Document | Contents |
 |----------|----------|
 | [Samples](https://github.com/hamedafzali/HRpc/blob/main/docs/SAMPLES.md) | Complete, runnable programs: typed calls, errors, desktop app and service, progress, cancellation, chat, reconnecting, shutdown, hosting, testing |
+| [Upgrading to 2.0](https://github.com/hamedafzali/HRpc/blob/main/docs/UPGRADING.md) | What to change when moving from 1.x |
 | [Protocol](https://github.com/hamedafzali/HRpc/blob/main/docs/PROTOCOL.md) | Wire format, versioning, request/response semantics, error-handling rules |
 | [Changelog](https://github.com/hamedafzali/HRpc/blob/main/CHANGELOG.md) | Every release, with migration notes |
 | [Roadmap](https://github.com/hamedafzali/HRpc/blob/main/docs/ROADMAP.md) | Planned work, cross-platform notes, and how HRpc compares to gRPC, StreamJsonRpc and H.Pipes |

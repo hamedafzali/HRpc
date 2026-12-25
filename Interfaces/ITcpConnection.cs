@@ -1,19 +1,11 @@
-using System;
 using System.Threading;
 using System.Threading.Tasks;
 
 namespace HRpc.Interfaces
 {
-    public interface ITcpConnection : IDisposable
+    /// <summary>An <see cref="IConnection"/> over TCP.</summary>
+    public interface ITcpConnection : IConnection
     {
-        event EventHandler<Events.MessageReceivedEventArgs> MessageReceived;
-        event EventHandler<Events.ConnectionEventArgs> Connected;
-        event EventHandler<Events.ConnectionEventArgs> Disconnected;
-        event EventHandler<Events.ErrorEventArgs> ErrorOccurred;
-
         Task ConnectAsync(string host, int port, CancellationToken cancellationToken = default);
-        Task SendAsync(IEventMessage message);
-        Task CloseAsync();
-        bool IsConnected { get; }
     }
 }

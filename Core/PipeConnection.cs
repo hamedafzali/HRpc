@@ -41,10 +41,11 @@ namespace HRpc.Core
 
         /// <summary>
         /// Only connect to a pipe server running as the current user; connecting to one owned by
-        /// anyone else throws <see cref="UnauthorizedAccessException"/>. Off by default. Takes
+        /// anyone else throws <see cref="UnauthorizedAccessException"/>. On by default since 2.0;
+        /// set it to false to connect to a server of another user, such as a service. Takes
         /// effect on the next <see cref="ConnectAsync(string, CancellationToken)"/> call.
         /// </summary>
-        public bool CurrentUserOnly { get; set; }
+        public bool CurrentUserOnly { get; set; } = true;
 
         public async Task ConnectAsync(string pipeName, CancellationToken cancellationToken = default)
         {
@@ -72,14 +73,13 @@ namespace HRpc.Core
             }
         }
 
-        Task ITcpConnection.ConnectAsync(string host, int port, CancellationToken cancellationToken)
+        /// <summary>
+        /// Sends an event without waiting for a reply. Cancelling stops the wait; the message is
+        /// still delivered if writing it had already started.
+        /// </summary>
+        public Task SendAsync(IEventMessage message, CancellationToken cancellationToken = default)
         {
-            throw new NotSupportedException("PipeConnection does not support host/port ConnectAsync. Use ConnectAsync(pipeName, cancellationToken).");
-        }
-
-        public Task SendAsync(IEventMessage message)
-        {
-            return _core.SendAsync(message);
+            return _core.SendAsync(message, cancellationToken);
         }
 
         /// <summary>
@@ -119,5 +119,29 @@ namespace HRpc.Core
             _core.Dispose();
             _client?.Dispose();
         }
+
+#if !NETFRAMEWORK
+        /// <summary>
+        /// Closes the connection, like <see cref="CloseAsync"/>, then disposes it. Don't call this
+        /// from inside a <see cref="MessageReceived"/> handler, which it would wait for.
+        /// </summary>
+        public async ValueTask DisposeAsync()
+        {
+            if (_core.WasStarted)
+            {
+                try
+                {
+                    await CloseAsync().ConfigureAwait(false);
+                }
+                catch (Exception)
+                {
+                    // Already reported through ErrorOccurred.
+                }
+            }
+
+            Dispose();
+            GC.SuppressFinalize(this);
+        }
+#endif
     }
 }

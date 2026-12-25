@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Net;
 using System.Threading;
 using System.Threading.Tasks;
 using HRpc.Core;
@@ -10,7 +11,7 @@ using ErrorEventArgs = HRpc.Events.ErrorEventArgs;
 
 namespace HRpc.Core
 {
-    public class Server : IDisposable
+    public class Server : IServer
     {
         private TcpServer? _tcpServer;
         private PipeServer? _pipeServer;
@@ -24,6 +25,8 @@ namespace HRpc.Core
 
         private int _maxConcurrentRequests = 1;
         private TimeSpan? _keepAlive;
+        private IPAddress _bindAddress = IPAddress.Loopback;
+        private TimeSpan? _sendTimeout;
 
         public TransportType TransportType
         {
@@ -79,42 +82,68 @@ namespace HRpc.Core
         }
 
         /// <summary>
-        /// Pipes only: accept clients running as the current user only. See
+        /// TCP only: the local address to listen on. The default, <see cref="IPAddress.Loopback"/>,
+        /// accepts connections from this machine only. See
+        /// <see cref="TcpServer.BindAddress"/>. Propagated when <see cref="StartAsync"/> is called.
+        /// </summary>
+        public IPAddress BindAddress
+        {
+            get => _bindAddress;
+            set => _bindAddress = value ?? throw new ArgumentNullException(nameof(value));
+        }
+
+        /// <summary>
+        /// Pipes only: accept clients running as the current user only; on by default. See
         /// <see cref="PipeServer.CurrentUserOnly"/>. Propagated when <see cref="StartAsync"/> is called.
         /// </summary>
-        public bool CurrentUserOnly { get; set; }
+        public bool CurrentUserOnly { get; set; } = true;
+
+        /// <summary>
+        /// The longest one message may take to be written to a client before the client is
+        /// disconnected, or null (the default) for no limit. See
+        /// <see cref="TcpServer.SendTimeout"/>. Propagated when <see cref="StartAsync"/> is called.
+        /// </summary>
+        public TimeSpan? SendTimeout
+        {
+            get => _sendTimeout;
+            set
+            {
+                ServerCore.ValidateSendTimeout(value);
+                _sendTimeout = value;
+            }
+        }
 
         /// <summary>Ids of the clients connected right now; empty before <see cref="StartAsync"/>.</summary>
         public IReadOnlyCollection<string> ConnectedClients =>
             _tcpServer?.ConnectedClients ?? _pipeServer?.ConnectedClients ?? (IReadOnlyCollection<string>)Array.Empty<string>();
 
         /// <summary>Pushes an event to one client. See <see cref="TcpServer.SendAsync"/>.</summary>
-        public Task SendAsync(string clientId, IEventMessage message)
+        public Task SendAsync(string clientId, IEventMessage message, CancellationToken cancellationToken = default)
         {
             if (_tcpServer != null)
             {
-                return _tcpServer.SendAsync(clientId, message);
+                return _tcpServer.SendAsync(clientId, message, cancellationToken);
             }
 
             if (_pipeServer != null)
             {
-                return _pipeServer.SendAsync(clientId, message);
+                return _pipeServer.SendAsync(clientId, message, cancellationToken);
             }
 
             return Task.FromException(new InvalidOperationException("Server is not started."));
         }
 
         /// <summary>Pushes an event to every connected client. See <see cref="TcpServer.BroadcastAsync"/>.</summary>
-        public Task<int> BroadcastAsync(IEventMessage message)
+        public Task<int> BroadcastAsync(IEventMessage message, CancellationToken cancellationToken = default)
         {
             if (_tcpServer != null)
             {
-                return _tcpServer.BroadcastAsync(message);
+                return _tcpServer.BroadcastAsync(message, cancellationToken);
             }
 
             if (_pipeServer != null)
             {
-                return _pipeServer.BroadcastAsync(message);
+                return _pipeServer.BroadcastAsync(message, cancellationToken);
             }
 
             return Task.FromException<int>(new InvalidOperationException("Server is not started."));
@@ -170,7 +199,10 @@ namespace HRpc.Core
                     MaxMessageSizeBytes = MaxMessageSizeBytes,
                     MaxConcurrentRequests = MaxConcurrentRequests,
                     KeepAlive = KeepAlive,
+                    BindAddress = BindAddress,
+                    SendTimeout = SendTimeout,
                 };
+                _tcpServer.SetMessageSubscriberCheck(() => MessageReceived != null);
                 _tcpServer.ClientConnected += OnClientConnected;
                 _tcpServer.ClientDisconnected += OnClientDisconnected;
                 _tcpServer.MessageReceived += OnMessageReceived;
@@ -189,7 +221,9 @@ namespace HRpc.Core
                     MaxMessageSizeBytes = MaxMessageSizeBytes,
                     MaxConcurrentRequests = MaxConcurrentRequests,
                     CurrentUserOnly = CurrentUserOnly,
+                    SendTimeout = SendTimeout,
                 };
+                _pipeServer.SetMessageSubscriberCheck(() => MessageReceived != null);
                 _pipeServer.ClientConnected += OnClientConnected;
                 _pipeServer.ClientDisconnected += OnClientDisconnected;
                 _pipeServer.MessageReceived += OnMessageReceived;
@@ -224,6 +258,19 @@ namespace HRpc.Core
             DisposeCurrentServer();
         }
 
+#if !NETFRAMEWORK
+        /// <summary>
+        /// Stops the server and waits for it, like <see cref="StopAsync"/>, then disposes it.
+        /// Running handlers are waited for, so don't call this from inside one.
+        /// </summary>
+        public async ValueTask DisposeAsync()
+        {
+            await StopAsync().ConfigureAwait(false);
+            Dispose();
+            GC.SuppressFinalize(this);
+        }
+#endif
+
         private void DisposeCurrentServer()
         {
             if (_tcpServer != null)
@@ -232,7 +279,7 @@ namespace HRpc.Core
                 _tcpServer.ClientDisconnected -= OnClientDisconnected;
                 _tcpServer.MessageReceived -= OnMessageReceived;
                 _tcpServer.ErrorOccurred -= OnErrorOccurred;
-                _tcpServer.Abort();
+                _tcpServer.Dispose();
                 _tcpServer = null;
             }
 

@@ -28,7 +28,7 @@ namespace HRpc.Tests
     public class UnitTests
     {
         // net48's TcpListener does not implement IDisposable, so `using var listener = new
-        // TcpListener(...)` does not compile there even though it does on net8.0/net9.0 (which
+        // TcpListener(...)` does not compile there even though it does on net8.0+ (which
         // added public Dispose()). This subclass adds it uniformly so the same test source
         // compiles -- and disposes deterministically -- across all TFMs the test project targets.
         private sealed class DisposableTcpListener : TcpListener, IDisposable
@@ -121,7 +121,7 @@ namespace HRpc.Tests
             listener.Start();
 
             var received = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var connection = new TcpClientWrapper();
+            var connection = new TcpConnection();
             connection.MessageReceived += (_, e) => received.TrySetResult(e.Message.GetPayloadAsString());
 
             var acceptTask = Task.Run(async () =>
@@ -153,7 +153,7 @@ namespace HRpc.Tests
 
             var errorTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             var received = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var connection = new TcpClientWrapper();
+            var connection = new TcpConnection();
             connection.ErrorOccurred += (_, _) => errorTcs.TrySetResult(true);
             connection.MessageReceived += (_, e) => received.TrySetResult(e.Message.GetPayloadAsString());
             var disconnected = false;
@@ -210,7 +210,7 @@ namespace HRpc.Tests
 
             var errorTcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
             var received = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var connection = new PipeClientWrapper();
+            var connection = new PipeConnection();
             connection.ErrorOccurred += (_, _) => errorTcs.TrySetResult(true);
             connection.MessageReceived += (_, e) => received.TrySetResult(e.Message.GetPayloadAsString());
             var disconnected = false;
@@ -318,7 +318,7 @@ namespace HRpc.Tests
             var errorTcs = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
             var received = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
             var canClosePeer = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var connection = new TcpClientWrapper();
+            var connection = new TcpConnection();
             connection.ErrorOccurred += (_, e) => errorTcs.TrySetResult(e.Ex);
             connection.MessageReceived += (_, _) => throw new InvalidOperationException("boom: first subscriber always throws");
             connection.MessageReceived += (_, e) => received.TrySetResult(e.Message.GetPayloadAsString());
@@ -370,7 +370,7 @@ namespace HRpc.Tests
 
             var errorTcs = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
             var received = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var connection = new PipeClientWrapper();
+            var connection = new PipeConnection();
             connection.ErrorOccurred += (_, e) => errorTcs.TrySetResult(e.Ex);
             connection.MessageReceived += (_, _) => throw new InvalidOperationException("boom: first subscriber always throws");
             connection.MessageReceived += (_, e) => received.TrySetResult(e.Message.GetPayloadAsString());
@@ -540,7 +540,7 @@ namespace HRpc.Tests
                 var idx = i;
                 clients[i] = Task.Run(async () =>
                 {
-                    var client = new PipeClientWrapper();
+                    var client = new PipeConnection();
                     await client.ConnectAsync(pipeName);
                     await client.SendAsync(new EventMessage("Stress", idx.ToString()));
                     await client.CloseAsync();
@@ -570,7 +570,7 @@ namespace HRpc.Tests
             var serverTask = server.StartAsync(pipeName, cts.Token);
             await Task.Delay(150);
 
-            var client = new PipeClientWrapper();
+            var client = new PipeConnection();
             await client.ConnectAsync(pipeName);
             await client.SendAsync(new EventMessage("Ping", "Pong"));
             await client.CloseAsync();
@@ -606,7 +606,7 @@ namespace HRpc.Tests
             var serverTask = server.StartAsync(pipeName);
             await Task.Delay(150);
 
-            var client = new PipeClientWrapper();
+            var client = new PipeConnection();
             await client.ConnectAsync(pipeName);
 
             for (var i = 0; i < expected; i++)
@@ -636,7 +636,7 @@ namespace HRpc.Tests
             var pipeName = "hrpc-test-" + Guid.NewGuid().ToString("N");
 
             var received = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var connection = new PipeClientWrapper();
+            var connection = new PipeConnection();
             connection.MessageReceived += (_, e) => received.TrySetResult(e.Message.GetPayloadAsString());
 
             var server = new PipeServer();
@@ -658,7 +658,7 @@ namespace HRpc.Tests
         [TestMethod]
         public async Task TcpConnection_ConnectAsync_ShouldThrow_OnConnectionFailure()
         {
-            var connection = new TcpClientWrapper();
+            var connection = new TcpConnection();
             var unusedPort = GetFreePort();
 
             await Assert.ThrowsExceptionAsync<SocketException>(
@@ -692,7 +692,7 @@ namespace HRpc.Tests
             listener.Start();
 
             var acceptTask = listener.AcceptTcpClientAsync();
-            var connection = new TcpClientWrapper();
+            var connection = new TcpConnection();
             await connection.ConnectAsync("127.0.0.1", port);
             using var serverClient = await acceptTask;
 
@@ -707,7 +707,7 @@ namespace HRpc.Tests
             using var listener = new DisposableTcpListener(IPAddress.Loopback, port);
             listener.Start();
 
-            var connection = new TcpClientWrapper();
+            var connection = new TcpConnection();
             var disconnectCount = 0;
             connection.Disconnected += (_, _) => Interlocked.Increment(ref disconnectCount);
 
@@ -743,7 +743,7 @@ namespace HRpc.Tests
             var serverTask = server.StartAsync(pipeName);
             await Task.Delay(150);
 
-            var connection = new PipeClientWrapper();
+            var connection = new PipeConnection();
             var disconnectCount = 0;
             connection.Disconnected += (_, _) => Interlocked.Increment(ref disconnectCount);
 
@@ -771,7 +771,7 @@ namespace HRpc.Tests
         [TestMethod]
         public async Task TcpConnection_ConnectAsync_ShouldHonorCancellation()
         {
-            var connection = new TcpClientWrapper();
+            var connection = new TcpConnection();
             using var cts = new CancellationTokenSource();
             cts.Cancel();
 
@@ -873,7 +873,7 @@ namespace HRpc.Tests
 
             var messageCount = 0;
             var receivedAll = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var connection = new TcpClientWrapper();
+            var connection = new TcpConnection();
             connection.MessageReceived += (_, _) =>
             {
                 if (Interlocked.Increment(ref messageCount) == 3)
@@ -972,7 +972,7 @@ namespace HRpc.Tests
             var exactLimit = Encoding.UTF8.GetByteCount(json);
 
             var received = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var connection = new TcpClientWrapper { MaxMessageSizeBytes = exactLimit };
+            var connection = new TcpConnection { MaxMessageSizeBytes = exactLimit };
             connection.MessageReceived += (_, e) => received.TrySetResult(e.Message.GetPayloadAsString());
             var errorFired = false;
             connection.ErrorOccurred += (_, _) => errorFired = true;
@@ -1004,7 +1004,7 @@ namespace HRpc.Tests
             using var listener = new DisposableTcpListener(IPAddress.Loopback, port);
             listener.Start();
 
-            var connection = new TcpClientWrapper { MaxMessageSizeBytes = 64 };
+            var connection = new TcpConnection { MaxMessageSizeBytes = 64 };
             var errorTcs = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
             connection.ErrorOccurred += (_, e) => errorTcs.TrySetResult(e.Ex);
             var disconnected = false;
@@ -1058,7 +1058,7 @@ namespace HRpc.Tests
             var serverTask = server.StartAsync(pipeName);
             await Task.Delay(150);
 
-            var connection = new PipeClientWrapper { MaxMessageSizeBytes = 64 };
+            var connection = new PipeConnection { MaxMessageSizeBytes = 64 };
             var errorTcs = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
             connection.ErrorOccurred += (_, e) => errorTcs.TrySetResult(e.Ex);
             var disconnected = false;
@@ -1142,7 +1142,7 @@ namespace HRpc.Tests
             var serverTask = server.StartAsync(pipeName);
             await Task.Delay(150);
 
-            var client = new PipeClientWrapper();
+            var client = new PipeConnection();
             await client.ConnectAsync(pipeName);
             await client.SendAsync(new EventMessage("Big", new string('x', 4096)));
 
@@ -1294,7 +1294,7 @@ namespace HRpc.Tests
         {
             // As of D1, HRpc.Tests multi-targets net48;net8.0;net9.0, so this same test source is
             // compiled and run once per TFM. On net48, MessageEnvelope.Deserialize is the
-            // Newtonsoft-backed path (#if NETFRAMEWORK); on net8.0/net9.0 it's the System.Text.Json
+            // Newtonsoft-backed path (#if NETFRAMEWORK); on net8.0+ it's the System.Text.Json
             // path. The hand-written camelCase JSON below (declaration order, no extra whitespace --
             // the exact shape the paired-attribute rule promises both serializers agree on) is now a
             // real cross-serializer assertion: it is fed to whichever serializer this TFM's build
@@ -1412,7 +1412,7 @@ namespace HRpc.Tests
             // Mirrors MessageEnvelope_CrossSerializer_NewtonsoftShapedJson_DeserializesViaMessageEnvelope
             // above, exercising the B2 fields instead. As of D1 (net48;net8.0;net9.0 test matrix),
             // this hand-written camelCase JSON is fed to whichever serializer the current TFM's
-            // build actually uses (Newtonsoft on net48, System.Text.Json on net8.0/net9.0), so it
+            // build actually uses (Newtonsoft on net48, System.Text.Json on net8.0+), so it
             // is a real cross-serializer proof for cid/type/error, not a single-TFM stand-in.
             var json = "{\"v\":1,\"eventName\":\"Foo\",\"payload\":\"Bar\",\"cid\":\"abc123\",\"type\":\"response\",\"error\":{\"code\":\"E1\",\"message\":\"m\"}}";
 
@@ -1622,7 +1622,7 @@ namespace HRpc.Tests
                 lineTcs.TrySetResult(line ?? string.Empty);
             });
 
-            var connection = new TcpClientWrapper();
+            var connection = new TcpConnection();
             await connection.ConnectAsync("127.0.0.1", port);
             await connection.SendAsync(new EventMessage("Foo", (object?)new { a = 1 }));
 
@@ -1652,7 +1652,7 @@ namespace HRpc.Tests
                 lineTcs.TrySetResult(line ?? string.Empty);
             });
 
-            var connection = new PipeClientWrapper();
+            var connection = new PipeConnection();
             await connection.ConnectAsync(pipeName);
             await connection.SendAsync(new EventMessage("Foo", (object?)new { a = 1 }));
 
@@ -1719,7 +1719,7 @@ namespace HRpc.Tests
                 secondLineTcs.TrySetResult(true);
             });
 
-            var connection = new TcpClientWrapper();
+            var connection = new TcpConnection();
             await connection.ConnectAsync("127.0.0.1", port);
 
             var jsonLookingText = "{\"a\":1}";
@@ -1764,7 +1764,7 @@ namespace HRpc.Tests
                 lineTcs.TrySetResult(line ?? string.Empty);
             });
 
-            var connection = new TcpClientWrapper();
+            var connection = new TcpConnection();
             await connection.ConnectAsync("127.0.0.1", port);
 
             var preSerializedJson = "{\"a\":1,\"b\":\"x\"}";
@@ -1822,7 +1822,7 @@ namespace HRpc.Tests
         [Timeout(5000)]
         public void EventMessage_GetPayload_CamelCaseJson_BindsToPascalCaseType_NotSilentDefault()
         {
-            // Fresh-consumer-test finding: on net8.0/net9.0, System.Text.Json is case-sensitive
+            // Fresh-consumer-test finding: on net8.0+, System.Text.Json is case-sensitive
             // by default, so ordinary camelCase JSON (e.g. from EventMessage.FromJson, or any
             // peer written in a language with camelCase conventions) silently failed to bind to
             // a PascalCase C# type -- returning an instance with every member defaulted to 0,
@@ -1874,7 +1874,7 @@ namespace HRpc.Tests
             listener.Start();
 
             var received = new TaskCompletionSource<IEventMessage>(TaskCreationOptions.RunContinuationsAsynchronously);
-            var connection = new TcpClientWrapper();
+            var connection = new TcpConnection();
             connection.MessageReceived += (_, e) => received.TrySetResult(e.Message);
             var disconnected = false;
             connection.Disconnected += (_, _) => disconnected = true;
@@ -1918,7 +1918,7 @@ namespace HRpc.Tests
             using var listener = new DisposableTcpListener(IPAddress.Loopback, port);
             listener.Start();
 
-            var connection = new TcpClientWrapper();
+            var connection = new TcpConnection();
             var errorTcs = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
             connection.ErrorOccurred += (_, e) => errorTcs.TrySetResult(e.Ex);
             var disconnected = false;
@@ -1968,7 +1968,7 @@ namespace HRpc.Tests
             using var serverStream = new NamedPipeServerStream(
                 pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
 
-            var connection = new PipeClientWrapper();
+            var connection = new PipeConnection();
             var errorTcs = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
             connection.ErrorOccurred += (_, e) => errorTcs.TrySetResult(e.Ex);
             var disconnected = false;
@@ -2014,7 +2014,7 @@ namespace HRpc.Tests
             using var listener = new DisposableTcpListener(IPAddress.Loopback, port);
             listener.Start();
 
-            var connection = new TcpClientWrapper { MaxMessageSizeBytes = 4096 };
+            var connection = new TcpConnection { MaxMessageSizeBytes = 4096 };
             var errorTcs = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
             connection.ErrorOccurred += (_, e) => errorTcs.TrySetResult(e.Ex);
 
@@ -2068,7 +2068,7 @@ namespace HRpc.Tests
             using var serverStream = new NamedPipeServerStream(
                 pipeName, PipeDirection.InOut, 1, PipeTransmissionMode.Byte, PipeOptions.Asynchronous);
 
-            var connection = new PipeClientWrapper { MaxMessageSizeBytes = 4096 };
+            var connection = new PipeConnection { MaxMessageSizeBytes = 4096 };
             var errorTcs = new TaskCompletionSource<Exception?>(TaskCreationOptions.RunContinuationsAsynchronously);
             connection.ErrorOccurred += (_, e) => errorTcs.TrySetResult(e.Ex);
 
@@ -2136,11 +2136,13 @@ namespace HRpc.Tests
 
         [TestMethod]
         [Timeout(5000)]
-        public async Task Connection_SendAndWaitAsync_ShouldThrowTimeoutException_WhenNoHandlerRegistered()
+        public async Task Connection_SendAndWaitAsync_ShouldThrowTimeoutException_WhenNobodyAnswers()
         {
             var port = GetFreePort();
             using var server = new Server { TransportType = TransportType.Tcp };
-            // No OnRequest registered -- the request-shaped message has nobody to answer it.
+            // No OnRequest registered, and a MessageReceived subscriber that never answers. With no
+            // subscriber either, the server replies NoHandler at once (see V20FeatureTests).
+            server.MessageReceived += (_, _) => { };
             await server.StartAsync(port.ToString());
 
             using var client = new Connection { TransportType = TransportType.Tcp };

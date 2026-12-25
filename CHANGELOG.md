@@ -4,6 +4,59 @@ All notable changes to HRpc are documented in this file.
 
 ## [Unreleased]
 
+## [2.0.0] - 2026-12-25
+
+Safe defaults, sends that cannot hang, and a cleaned-up API. The wire format is unchanged: 2.0
+works with 1.x peers in both directions. [`docs/UPGRADING.md`](https://github.com/hamedafzali/HRpc/blob/main/docs/UPGRADING.md)
+lists what to check when moving from 1.x.
+
+### Breaking changes
+
+- **TCP servers accept connections from this machine only** by default. Set the new
+  `BindAddress` to `IPAddress.Any` to accept other machines, as 1.x did.
+- **`CurrentUserOnly` is on by default** for pipe servers and connections. Set it to `false` on
+  both sides if they run as different users, or if only one is elevated.
+- **A request nobody can answer fails at once.** A server with no handler for the event and no
+  `MessageReceived` subscriber replies with an error, and the caller gets
+  `RequestFailedException` with code `NoHandler` (`RequestFailedException.NoHandlerCode`). It
+  used to run into its timeout.
+- **The interfaces are split by transport and complete.** New `IConnection` and `IServer` cover
+  every transport, including `SendAndWaitAsync`, `OnRequest` and push. `PipeServer` implements
+  the new `IPipeServer` instead of `ITcpServer`, and `IPipeConnection` no longer extends
+  `ITcpConnection`. `Connection` and `Server` implement `IConnection` and `IServer`.
+- **`SendAsync` and `BroadcastAsync` take an optional `CancellationToken`.** Source compatible
+  for ordinary calls, but code compiled against 1.x must be recompiled.
+- **A disposed `TcpServer` cannot be started again**, like `PipeServer` since 1.4.2.
+- **Removed:** `Utils.Logger` (obsolete since 1.3.1), and the `PipeServer` and `PipeConnection`
+  overloads that took a TCP port and always threw.
+- **The `net9.0` build is dropped.** .NET 9 is out of support; .NET 9 apps get the `net8.0` build.
+
+### Added
+
+- **`BindAddress`** on `Server` and `TcpServer` chooses the local address to listen on.
+- **`SendTimeout`** on `Server`, `TcpServer` and `PipeServer` disconnects a client that takes too
+  long to accept a message, so one stalled client can no longer block `BroadcastAsync` for
+  good. Off by default.
+- **Cancellable sends** on servers and connections. A queued message is not sent; one already
+  being written is finished in the background, to keep the framing intact.
+- **`await using`** on servers and connections, on .NET 8 and newer.
+- **IPv6 targets** such as `[::1]:9000` in `Connection.ConnectAsync`.
+
+### Fixed
+
+- Closing a connection that never connected no longer raises `Disconnected`.
+
+### Deprecated
+
+- `TcpClientWrapper`, `PipeClientWrapper`, `ITcpClient` and `IPipeClient` add nothing to the
+  connection types. They will be removed in 3.0.
+
+### Changed
+
+- On .NET Framework, `CurrentUserOnly` in an elevated process now means the Administrators group,
+  as in modern .NET on Windows, so elevated `net48` and `net8.0+` peers accept each other.
+- CI also runs the modern builds on Windows and on the .NET 11 runtime.
+
 ## [1.4.2] - 2026-12-24
 
 Bug fixes only: no new API and no wire change.

@@ -47,6 +47,10 @@ namespace HRpc.Core
         private readonly Func<string, Func<IEventMessage, RequestContext, Task<object?>>?>? _resolveHandler;
         private readonly int _maxConcurrentRequests;
         private readonly ConcurrentDictionary<string, RequestState> _inflight = new ConcurrentDictionary<string, RequestState>();
+        private readonly Func<bool>? _hasMessageSubscribers;
+        private readonly TimeSpan? _sendTimeout;
+        private readonly CancellationTokenSource _abortCts = new CancellationTokenSource();
+        private int _aborted;
         private int _helloSent;
 
         private MessageSession(
@@ -56,7 +60,9 @@ namespace HRpc.Core
             Action<MessageEnvelope> onMessage,
             Action<string, Exception?> onError,
             Func<string, Func<IEventMessage, RequestContext, Task<object?>>?>? resolveHandler,
-            int maxConcurrentRequests)
+            Func<bool>? hasMessageSubscribers,
+            int maxConcurrentRequests,
+            TimeSpan? sendTimeout)
         {
             _stream = stream;
             _maxMessageSizeBytes = maxMessageSizeBytes;
@@ -64,25 +70,56 @@ namespace HRpc.Core
             _onMessage = onMessage;
             _onError = onError;
             _resolveHandler = resolveHandler;
+            _hasMessageSubscribers = hasMessageSubscribers;
+            _sendTimeout = sendTimeout;
             _maxConcurrentRequests = maxConcurrentRequests;
         }
 
         public static MessageSession ForClient(Stream stream, int maxMessageSizeBytes,
             Action<MessageEnvelope> onMessage, Action<string, Exception?> onError)
         {
-            return new MessageSession(stream, maxMessageSizeBytes, null, onMessage, onError, null, 1);
+            return new MessageSession(stream, maxMessageSizeBytes, null, onMessage, onError, null, null, 1, null);
         }
 
         public static MessageSession ForServer(Stream stream, int maxMessageSizeBytes, string clientId,
             Action<MessageEnvelope> onMessage, Action<string, Exception?> onError,
-            Func<string, Func<IEventMessage, RequestContext, Task<object?>>?> resolveHandler, int maxConcurrentRequests)
+            Func<string, Func<IEventMessage, RequestContext, Task<object?>>?> resolveHandler, Func<bool> hasMessageSubscribers,
+            int maxConcurrentRequests, TimeSpan? sendTimeout)
         {
-            return new MessageSession(stream, maxMessageSizeBytes, clientId, onMessage, onError, resolveHandler, maxConcurrentRequests);
+            return new MessageSession(stream, maxMessageSizeBytes, clientId, onMessage, onError, resolveHandler,
+                hasMessageSubscribers, maxConcurrentRequests, sendTimeout);
         }
 
         public string? ClientId { get; }
 
+        /// <summary>True once a send timed out and the stream was closed because of it.</summary>
+        public bool IsAborted => Volatile.Read(ref _aborted) != 0;
+
         private bool IsServer => _resolveHandler != null;
+
+        /// <summary>
+        /// Sends for a caller that may give up. Cancelling abandons a message still waiting for
+        /// its turn. One already being written is left to finish in the background, because
+        /// stopping it part-way would corrupt the framing for every later message.
+        /// </summary>
+        public async Task SendAsync(MessageEnvelope envelope, CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+
+            var sending = WriteAsync(envelope, cancellationToken, CancellationToken.None);
+            if (cancellationToken.CanBeCanceled && !sending.IsCompleted)
+            {
+                var cancelled = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+                using var registration = cancellationToken.Register(() => cancelled.TrySetResult(true));
+                if (await Task.WhenAny(sending, cancelled.Task).ConfigureAwait(false) != sending)
+                {
+                    ObserveFault(sending);
+                    throw new OperationCanceledException(cancellationToken);
+                }
+            }
+
+            await sending.ConfigureAwait(false);
+        }
 
         // Serializes writes: concurrent WriteAsync calls on one stream can interleave partial
         // writes and corrupt the newline framing.
@@ -99,14 +136,79 @@ namespace HRpc.Core
             var bytes = Encoding.UTF8.GetBytes(envelope.Serialize() + "\n");
 
             await _writeLock.WaitAsync(queueToken).ConfigureAwait(false);
+            var timedOut = false;
             try
             {
-                await _stream.WriteAsync(bytes, 0, bytes.Length, writeToken).ConfigureAwait(false);
+                if (IsAborted)
+                {
+                    throw new IOException("The connection was closed because a send timed out.");
+                }
+
+                var writing = _stream.WriteAsync(bytes, 0, bytes.Length, writeToken);
+                if (_sendTimeout.HasValue && !writing.IsCompleted)
+                {
+                    using var delayCts = new CancellationTokenSource();
+                    await Task.WhenAny(writing, Task.Delay(_sendTimeout.Value, delayCts.Token)).ConfigureAwait(false);
+                    delayCts.Cancel();
+                    timedOut = !writing.IsCompleted;
+                }
+
+                if (timedOut)
+                {
+                    // Before the lock is released, so no queued message is written after a partial one.
+                    Volatile.Write(ref _aborted, 1);
+                    ObserveFault(writing);
+                }
+                else
+                {
+                    await writing.ConfigureAwait(false);
+                }
             }
             finally
             {
                 _writeLock.Release();
             }
+
+            if (timedOut)
+            {
+                throw Abort();
+            }
+        }
+
+        // The timed-out line may be partly written, so the stream can't be used again: closing it
+        // ends the read loop and disconnects the client. Not under the write lock, because this
+        // runs user code (ErrorOccurred and cancellation callbacks).
+        private TimeoutException Abort()
+        {
+            var error = new TimeoutException(
+                $"Client '{ClientId}' did not read a message within the send timeout of {_sendTimeout} and was disconnected.");
+            try
+            {
+                _abortCts.Cancel();
+            }
+            catch (AggregateException)
+            {
+                // A handler's own cancellation callback threw.
+            }
+
+            try
+            {
+                _stream.Dispose();
+            }
+            catch (Exception)
+            {
+                // Already closing.
+            }
+
+            _onError(error.Message, error);
+            return error;
+        }
+
+        private static void ObserveFault(Task task)
+        {
+            _ = task.ContinueWith(t => _ = t.Exception, CancellationToken.None,
+                TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
+                TaskScheduler.Default);
         }
 
         /// <summary>
@@ -218,9 +320,7 @@ namespace HRpc.Core
                 // Either sent, abandoned before its turn to be written, or still being written.
                 // In the last case the write is left to finish in the background, because
                 // stopping it part-way would corrupt the framing for every later message.
-                _ = sending.ContinueWith(t => _ = t.Exception, CancellationToken.None,
-                    TaskContinuationOptions.OnlyOnFaulted | TaskContinuationOptions.ExecuteSynchronously,
-                    TaskScheduler.Default);
+                ObserveFault(sending);
 
                 MessageEnvelope response;
                 try
@@ -329,7 +429,7 @@ namespace HRpc.Core
         private async Task RunServerAsync(CancellationToken shutdownToken, string fatalErrorMessage)
         {
             // Trips on end of stream, a fatal error or shutdown, so handlers see the client go away.
-            using var lifetimeCts = CancellationTokenSource.CreateLinkedTokenSource(shutdownToken);
+            using var lifetimeCts = CancellationTokenSource.CreateLinkedTokenSource(shutdownToken, _abortCts.Token);
             var queue = new WorkQueue(ServerQueueCapacity);
             var processor = ProcessAsync(queue, lifetimeCts, shutdownToken);
             var reader = new BoundedLineReader(_stream, _maxMessageSizeBytes);
@@ -416,7 +516,8 @@ namespace HRpc.Core
             // was in 1.3, and only then is a fatal read error reported.
             await processor.ConfigureAwait(false);
 
-            if (fatal != null)
+            // After a send timeout the read fails too, and the timeout was already reported.
+            if (fatal != null && !IsAborted)
             {
                 _onError(fatalErrorMessage, fatal);
             }
@@ -473,6 +574,14 @@ namespace HRpc.Core
                     var request = item.Request;
                     var handler = request != null ? _resolveHandler!(message.EventName) : null;
 
+                    if (request != null && handler == null && !_hasMessageSubscribers!())
+                    {
+                        // Nothing in this server can ever answer, so the caller shouldn't have to
+                        // wait for its timeout to find out.
+                        await RejectUnhandledAsync(message, request, shutdownToken).ConfigureAwait(false);
+                        continue;
+                    }
+
                     if (request == null || handler == null)
                     {
                         if (request != null)
@@ -525,6 +634,50 @@ namespace HRpc.Core
             }
         }
 
+        private async Task RejectUnhandledAsync(MessageEnvelope request, RequestState state, CancellationToken shutdownToken)
+        {
+            try
+            {
+                if (!state.CancelledByPeer)
+                {
+                    await WriteResponseAsync(new MessageEnvelope(request.EventName, (object?)null)
+                    {
+                        Cid = request.Cid,
+                        Type = MessageEnvelope.MessageTypeErrorResponse,
+                        Error = new MessageError
+                        {
+                            Code = RequestFailedException.NoHandlerCode,
+                            Message = $"The server has no handler for '{request.EventName}'.",
+                        },
+                    }, shutdownToken).ConfigureAwait(false);
+                }
+            }
+            finally
+            {
+                Finish(state);
+            }
+        }
+
+        private async Task WriteResponseAsync(MessageEnvelope response, CancellationToken shutdownToken)
+        {
+            try
+            {
+                await WriteAsync(response, shutdownToken).ConfigureAwait(false);
+            }
+            catch (OperationCanceledException) when (shutdownToken.IsCancellationRequested)
+            {
+                // Server stopping.
+            }
+            catch (Exception) when (IsAborted)
+            {
+                // A send timed out, which was already reported.
+            }
+            catch (Exception ex)
+            {
+                _onError("Error in HandleClientAsync", ex);
+            }
+        }
+
         private async Task HandleRequestAsync(MessageEnvelope request, RequestState state,
             Func<IEventMessage, RequestContext, Task<object?>> handler, CancellationToken shutdownToken)
         {
@@ -566,18 +719,7 @@ namespace HRpc.Core
                     return;
                 }
 
-                try
-                {
-                    await WriteAsync(response, shutdownToken).ConfigureAwait(false);
-                }
-                catch (OperationCanceledException) when (shutdownToken.IsCancellationRequested)
-                {
-                    // Server stopping.
-                }
-                catch (Exception ex)
-                {
-                    _onError("Error in HandleClientAsync", ex);
-                }
+                await WriteResponseAsync(response, shutdownToken).ConfigureAwait(false);
             }
             finally
             {

@@ -5,7 +5,8 @@ Each sample below is a complete program: paste it into the `Program.cs` of a new
 same process so every sample works on its own; in a real application they are separate
 processes, usually on the same machine (pipes) or across a network (TCP).
 
-The samples need HRpc 1.4 or later, except where noted.
+The samples are written for HRpc 2.0, where a TCP server accepts connections from this machine
+only and a pipe server accepts the current user only, unless you say otherwise.
 
 | Sample | Shows |
 | --- | --- |
@@ -125,8 +126,12 @@ public class InsufficientFundsException : Exception
 ## A desktop app and its background service
 
 A UI and a service running on the same machine for the same user talk over a named pipe.
-`CurrentUserOnly` on both sides keeps other users' processes from connecting to the service,
+`CurrentUserOnly`, on by default, keeps other users' processes from connecting to the service,
 and keeps the app from talking to an impostor server started by another user.
+
+If the service runs as a different account (a Windows service as `LocalSystem`, a systemd unit
+as its own user), or only one side is elevated, the default refuses the connection. See
+[Choosing who can connect](../README.md#choosing-who-can-connect).
 
 ```csharp
 using HRpc;
@@ -136,7 +141,7 @@ using HRpc.Models;
 const string PipeName = "contoso-sync-service";
 
 // The background service.
-var service = new Server { TransportType = TransportType.Pipe, CurrentUserOnly = true };
+var service = new Server { TransportType = TransportType.Pipe };
 var paused = false;
 service.OnRequest("GetStatus", _ => Task.FromResult<object?>(new SyncStatus(paused, FilesPending: 3)));
 service.OnRequest("SetPaused", msg =>
@@ -147,7 +152,7 @@ service.OnRequest("SetPaused", msg =>
 await service.StartAsync(PipeName);
 
 // The desktop app.
-var app = new Connection { TransportType = TransportType.Pipe, CurrentUserOnly = true };
+var app = new Connection { TransportType = TransportType.Pipe };
 await app.ConnectAsync(PipeName);
 
 await app.SendAndWaitAsync(new EventMessage("SetPaused", true), TimeSpan.FromSeconds(5));
@@ -511,7 +516,7 @@ public sealed class Clock
 
 public sealed class RpcHost : BackgroundService
 {
-    private readonly Server _server = new() { TransportType = TransportType.Pipe, CurrentUserOnly = true };
+    private readonly Server _server = new() { TransportType = TransportType.Pipe };
 
     public RpcHost(Clock clock, ILogger<RpcHost> logger)
     {

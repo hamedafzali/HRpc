@@ -29,7 +29,8 @@ namespace HRpc.Core
         private CancellationTokenSource? _receiveCts;
         private Task? _receiveTask;
         private bool _isConnected;
-        private bool _disconnectRaised;
+        // True until Start: a connection that never connected has no disconnect to report.
+        private bool _disconnectRaised = true;
 
         public ConnectionCore(
             object owner,
@@ -54,6 +55,18 @@ namespace HRpc.Core
                 lock (_stateLock)
                 {
                     return _isConnected;
+                }
+            }
+        }
+
+        /// <summary>True once a connection was made, even if it has ended since.</summary>
+        public bool WasStarted
+        {
+            get
+            {
+                lock (_stateLock)
+                {
+                    return _session != null;
                 }
             }
         }
@@ -95,10 +108,10 @@ namespace HRpc.Core
             RaiseError(ex.Message, ex);
         }
 
-        public async Task SendAsync(IEventMessage message)
+        public async Task SendAsync(IEventMessage message, CancellationToken cancellationToken)
         {
             var session = GetSession();
-            await session.WriteAsync(new MessageEnvelope(message.EventName, message.PayloadValue)).ConfigureAwait(false);
+            await session.SendAsync(new MessageEnvelope(message.EventName, message.PayloadValue), cancellationToken).ConfigureAwait(false);
         }
 
         public Task<IEventMessage> SendAndWaitAsync(IEventMessage message, TimeSpan timeout, CancellationToken cancellationToken)

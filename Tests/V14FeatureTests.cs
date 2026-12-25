@@ -42,10 +42,10 @@ namespace HRpc.Tests
 
             Assert.AreEqual(0, ClientTaskCount(server), "An idle PipeServer must not accumulate pipe instances.");
 
-            var clients = new List<PipeClientWrapper>();
+            var clients = new List<PipeConnection>();
             for (var i = 0; i < 3; i++)
             {
-                var client = new PipeClientWrapper();
+                var client = new PipeConnection();
                 await client.ConnectAsync(pipeName);
                 clients.Add(client);
             }
@@ -74,13 +74,13 @@ namespace HRpc.Tests
 
             // Cleanup in finally: a failure here must not leave clients and a server running
             // into the next tests.
-            var clients = new ConcurrentBag<PipeClientWrapper>();
+            var clients = new ConcurrentBag<PipeConnection>();
             using var threads = EnoughThreadsFor(20);
             try
             {
                 var calls = Enumerable.Range(0, 20).Select(async i =>
                 {
-                    var client = new PipeClientWrapper();
+                    var client = new PipeConnection();
                     clients.Add(client);
                     using var cts = new CancellationTokenSource(Wait);
                     await client.ConnectAsync(pipeName, cts.Token);
@@ -118,13 +118,13 @@ namespace HRpc.Tests
             await server.StartAsync(pipeName);
 
             const int clientCount = 100;
-            var clients = new ConcurrentBag<PipeClientWrapper>();
+            var clients = new ConcurrentBag<PipeConnection>();
             using var threads = EnoughThreadsFor(clientCount);
             try
             {
                 await Task.WhenAll(Enumerable.Range(0, clientCount).Select(i => Task.Run(async () =>
                 {
-                    var client = new PipeClientWrapper();
+                    var client = new PipeConnection();
                     clients.Add(client);
                     using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
                     await client.ConnectAsync(pipeName, cts.Token);
@@ -217,10 +217,10 @@ namespace HRpc.Tests
             await server.StartAsync(port);
 
             var received = new ConcurrentBag<string>();
-            var clients = new List<TcpClientWrapper>();
+            var clients = new List<TcpConnection>();
             for (var i = 0; i < 3; i++)
             {
-                var client = new TcpClientWrapper();
+                var client = new TcpConnection();
                 var name = "client" + i;
                 client.MessageReceived += (_, e) => received.Add(name + ":" + e.Message.GetPayloadAsString());
                 await client.ConnectAsync("127.0.0.1", port);
@@ -251,7 +251,7 @@ namespace HRpc.Tests
             server.ClientConnected += (_, e) => _ = server.SendAsync(e.ClientId!, new EventMessage("Welcome", e.ClientId!));
             await server.StartAsync(port);
 
-            var client = new TcpClientWrapper();
+            var client = new TcpConnection();
             var welcome = new TaskCompletionSource<string>(TaskCreationOptions.RunContinuationsAsynchronously);
             client.MessageReceived += (_, e) => welcome.TrySetResult(e.Message.EventName);
             await client.ConnectAsync("127.0.0.1", port);
@@ -282,7 +282,7 @@ namespace HRpc.Tests
             server.ClientDisconnected += (_, e) => disconnected.TrySetResult(e.ClientId!);
             await server.StartAsync(port);
 
-            var client = new TcpClientWrapper();
+            var client = new TcpConnection();
             await client.ConnectAsync("127.0.0.1", port);
             var id = await connected.Task.WithTimeout(Wait);
             Assert.IsFalse(string.IsNullOrEmpty(id));
@@ -308,7 +308,7 @@ namespace HRpc.Tests
 
             for (var i = 0; i < 2; i++)
             {
-                var client = new TcpClientWrapper();
+                var client = new TcpConnection();
                 await client.ConnectAsync("127.0.0.1", port);
                 var reply = await client.SendAndWaitAsync(new EventMessage("Ping", ""), Wait);
                 Assert.AreEqual("pong", reply.GetPayloadAsString());
@@ -429,7 +429,7 @@ namespace HRpc.Tests
             });
             await server.StartAsync(port);
 
-            var client = new TcpClientWrapper();
+            var client = new TcpConnection();
             await client.ConnectAsync("127.0.0.1", port);
             await Assert.ThrowsExceptionAsync<TimeoutException>(
                 () => client.SendAndWaitAsync(new EventMessage("Slow", ""), TimeSpan.FromMilliseconds(300)));
@@ -453,7 +453,7 @@ namespace HRpc.Tests
             server.OnRequest("Second", msg => { secondRan = true; return Task.FromResult<object?>("second"); });
             await server.StartAsync(port);
 
-            var client = new TcpClientWrapper();
+            var client = new TcpConnection();
             await client.ConnectAsync("127.0.0.1", port);
             var first = client.SendAndWaitAsync(new EventMessage("First", ""), Wait);
             await Task.Delay(100);
@@ -500,7 +500,7 @@ namespace HRpc.Tests
             });
             await server.StartAsync(port);
 
-            var client = new TcpClientWrapper();
+            var client = new TcpConnection();
             await client.ConnectAsync("127.0.0.1", port);
             var pending = client.SendAndWaitAsync(new EventMessage("Slow", ""), TimeSpan.FromSeconds(30));
             await started.Task.WithTimeout(Wait);
@@ -522,7 +522,7 @@ namespace HRpc.Tests
             server.OnRequest("Own", (msg, ctx) => throw new OperationCanceledException("handler gave up"));
             await server.StartAsync(port);
 
-            var client = new TcpClientWrapper();
+            var client = new TcpConnection();
             await client.ConnectAsync("127.0.0.1", port);
             var ex = await Assert.ThrowsExceptionAsync<RequestFailedException>(
                 () => client.SendAndWaitAsync(new EventMessage("Own", ""), Wait));
@@ -555,7 +555,7 @@ namespace HRpc.Tests
             server.MessageReceived += (_, e) => order.Enqueue("event:" + e.Message.EventName);
             await server.StartAsync(port);
 
-            var client = new TcpClientWrapper();
+            var client = new TcpConnection();
             await client.ConnectAsync("127.0.0.1", port);
             var request = client.SendAndWaitAsync(new EventMessage("Slow", ""), Wait);
             await client.SendAsync(new EventMessage("After", ""));
@@ -592,7 +592,7 @@ namespace HRpc.Tests
             server.MessageReceived += (_, __) => eventSeen.TrySetResult(true);
             await server.StartAsync(port);
 
-            var client = new TcpClientWrapper();
+            var client = new TcpConnection();
             await client.ConnectAsync("127.0.0.1", port);
             var calls = Enumerable.Range(0, 3).Select(i => client.SendAndWaitAsync(new EventMessage("Work", "w" + i), Wait)).ToArray();
             await client.SendAsync(new EventMessage("Meanwhile", ""));
@@ -626,7 +626,7 @@ namespace HRpc.Tests
             });
             await server.StartAsync(port);
 
-            var client = new TcpClientWrapper();
+            var client = new TcpConnection();
             await client.ConnectAsync("127.0.0.1", port);
             await Task.WhenAll(Enumerable.Range(0, 8).Select(_ => client.SendAndWaitAsync(new EventMessage("Work", ""), Wait)));
 
@@ -683,7 +683,7 @@ namespace HRpc.Tests
         public async Task Client_AdvertisesCapsOnlyOnItsFirstRequest_NeverOnEvents()
         {
             using var peer = new RawTcpPeer();
-            var client = new TcpClientWrapper();
+            var client = new TcpConnection();
             await client.ConnectAsync("127.0.0.1", peer.Port);
             await peer.AcceptAsync();
 
@@ -709,7 +709,7 @@ namespace HRpc.Tests
             // A 1.3 server never sends hello. Sending it "cancel" would surface as a stray
             // MessageReceived event there, so the client must stay silent.
             using var peer = new RawTcpPeer();
-            var client = new TcpClientWrapper();
+            var client = new TcpConnection();
             await client.ConnectAsync("127.0.0.1", peer.Port);
             await peer.AcceptAsync();
 
@@ -726,7 +726,7 @@ namespace HRpc.Tests
         public async Task Client_SendsCancel_AfterHello()
         {
             using var peer = new RawTcpPeer();
-            var client = new TcpClientWrapper();
+            var client = new TcpConnection();
             await client.ConnectAsync("127.0.0.1", peer.Port);
             await peer.AcceptAsync();
 
@@ -753,7 +753,7 @@ namespace HRpc.Tests
         public async Task Client_DropsLateResponse_ButStillSurfacesUnknownCids()
         {
             using var peer = new RawTcpPeer();
-            var client = new TcpClientWrapper();
+            var client = new TcpConnection();
             var received = new ConcurrentQueue<string>();
             client.MessageReceived += (_, e) => received.Enqueue(e.Message.EventName);
             await client.ConnectAsync("127.0.0.1", peer.Port);
@@ -938,7 +938,7 @@ namespace HRpc.Tests
             server.OnRequest("Ping", _ => Task.FromResult<object?>("pong"));
             await server.StartAsync(pipeName);
 
-            var client = new PipeClientWrapper();
+            var client = new PipeConnection();
             await client.ConnectAsync(pipeName);
             Assert.AreEqual("pong", (await client.SendAndWaitAsync(new EventMessage("Ping", ""), Wait)).GetPayloadAsString());
 
@@ -947,12 +947,12 @@ namespace HRpc.Tests
         }
 
         [TestMethod]
-        public void CurrentUserOnly_IsOffByDefault()
+        public void CurrentUserOnly_IsOnByDefault()
         {
-            Assert.IsFalse(new PipeServer().CurrentUserOnly);
-            Assert.IsFalse(new PipeConnection().CurrentUserOnly);
-            Assert.IsFalse(new Server().CurrentUserOnly);
-            Assert.IsFalse(new Connection().CurrentUserOnly);
+            Assert.IsTrue(new PipeServer().CurrentUserOnly);
+            Assert.IsTrue(new PipeConnection().CurrentUserOnly);
+            Assert.IsTrue(new Server().CurrentUserOnly);
+            Assert.IsTrue(new Connection().CurrentUserOnly);
         }
 
         // ---- helpers ------------------------------------------------------------------------
@@ -1029,6 +1029,16 @@ namespace HRpc.Tests
             }
 
             return await task;
+        }
+
+        public static async Task WithTimeout(this Task task, TimeSpan timeout)
+        {
+            if (await Task.WhenAny(task, Task.Delay(timeout)) != task)
+            {
+                Assert.Fail("Timed out waiting.");
+            }
+
+            await task;
         }
     }
 
