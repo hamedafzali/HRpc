@@ -4,7 +4,7 @@ All notable changes to HRpc are documented in this file.
 
 ## [Unreleased]
 
-## [2.0.0] - 2026-12-25
+## [2.0.0] - 2026-12-28
 
 Safe defaults, sends that cannot hang, and a cleaned-up API. The wire format is unchanged: 2.0
 works with 1.x peers in both directions. [`docs/UPGRADING.md`](https://github.com/hamedafzali/HRpc/blob/main/docs/UPGRADING.md)
